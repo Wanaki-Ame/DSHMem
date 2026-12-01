@@ -73,6 +73,7 @@ test('calibrated defaults keep reachable recall and false injections in bounds',
   assert.equal(config.autoRecallMinScore, 0.28, 'calibration was measured at 0.28')
   assert.equal(config.injectTokens, 512)
   assert.equal(config.injectTopK, 4)
+  assert.equal(config.firstHitRatio, 1, 'the calibrated operating point keeps one deep first hit')
 
   const { service, ids } = await buildService()
   const reachable = new Set(reachablePositives().map(item => item.text))

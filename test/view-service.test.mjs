@@ -63,6 +63,32 @@ test('a degraded vector channel is reported instead of hidden', async () => {
   assert.equal(result.hits.length, 1, 'lexical recall still answers')
 })
 
+test('a shortened first hit is reported instead of being silent', async () => {
+  const { service } = await makeService()
+  await seed(service, [`运行测试的命令说明：${'细节'.repeat(470)}`])
+  const result = await service.recall(identity(), { query: '运行测试', mode: 'inject', maxTokens: 512 })
+  assert.ok(result.hits.length > 0)
+  assert.ok(result.view.diagnostics.some(diagnostic => diagnostic.code === 'first-hit-capped'))
+  assert.ok(result.usage.tokens <= 512)
+})
+
+test('firstHitRatio trades body depth for breadth', async () => {
+  const greedy = await makeService()
+  const records = [
+    `记忆甲：${'甲'.repeat(370)}`,
+    `记忆乙：${'乙'.repeat(36)}`,
+  ]
+  await seed(greedy.service, records)
+  const single = await greedy.service.recall(identity(), { query: '记忆', mode: 'inject', maxTokens: 400, topK: 2 })
+  const spreadService = await makeService({ config: { firstHitRatio: 0.5 } })
+  await seed(spreadService.service, records)
+  const spread = await spreadService.service.recall(identity(), { query: '记忆', mode: 'inject', maxTokens: 400, topK: 2 })
+  assert.equal(single.hits.filter(hit => hit.stub !== true).length, 1, 'default: one deep hit')
+  assert.equal(spread.hits.filter(hit => hit.stub !== true).length, 2, 'capped: two shallower hits')
+  await greedy.service.close()
+  await spreadService.service.close()
+})
+
 test('a record shown as a stub is flagged in the structured hits', async () => {
   const { service } = await makeService({ config: { stubChars: 12, discloseTruncation: false } })
   await seed(service, [

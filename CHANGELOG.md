@@ -17,6 +17,8 @@
   - **边际效用门限**（`scoreDecay`，默认 0 关闭）：低于 `最高分 × decay^位次` 时停止填充，默认关闭以免改变已标定的召回。
 - **诊断码**：`vector-degraded` / `budget-dropped` / `budget-stubbed` / `dedupe-dropped` / `session-cap-dropped` / `profile-truncated` / `records-truncated`。向量通道降级不再只是日志，而是随 `view.diagnostics` 返回。
 - **每项预算上限**：`perItemRatio`（打包策略层，默认 1），可防止单条长命中吃掉全部预算。
+- **首条预算比例** `firstHitRatio`（0.05–1，默认 1）：首条最多占用预算的比例。默认 1 保持"一条深读"的标定行为；调低（如 0.5）把预算让给更多条，代价是首条正文变浅。实测 16 题离线回放三种比例均为 13/16，标定语料可达召回均为 24/46（52.2%），因此默认不变。
+- **首条截断诊断** `first-hit-capped`：首条正文被预算截断时随 `view.diagnostics` 返回，并提示"加预算或调低 firstHitRatio"。
 - **token 校准**：`tokenCalibration`（0.3–1.5，默认 1），估算器 id 会带上校准因子（`heuristic-cjk-v1@0.6`）。
 
 ### 修复

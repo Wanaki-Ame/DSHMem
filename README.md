@@ -77,6 +77,21 @@ npm run build
 
 可选的门限 `scoreDecay`（默认 0，关闭）在分数低于 `最高分 × decay^位次` 时停止填充，用于"少而准"的场景；默认关闭是因为它会改变已标定的召回结果。
 
+#### 首条预算：`firstHitChars` 与 `injectTokens` 怎么对齐（0.3.0 实测）
+
+`firstHitChars` 是**字符**，`injectTokens` 是 **token**，两者没有换算关系。中文下 512 tokens ≈ 512 字，所以默认的 900 字符上限在自动注入里**永远到不了**——首条实际在约 500 字处被预算截断；英文 0.3 token/字时，900 字符 ≈ 270 tokens 才真正生效。
+
+实测（949 字长记忆，查询命中，答案在正文末尾）：
+
+| 配置 | 注入正文 | 末尾答案 | tokens | 诊断 |
+|---|---|---|---|---|
+| `injectTokens=512`，`firstHitRatio=1`（默认） | 516 字 | 丢失 | 489 | `first-hit-capped` |
+| `injectTokens=512`，`firstHitRatio=0.5` | 288 字 | 丢失 | 261 | `first-hit-capped` |
+| `injectTokens=512`，`firstHitRatio=0.3` | 185 字 | 丢失 | 158 | `first-hit-capped` |
+| `injectTokens=1024`，`firstHitRatio=1` | 658 字 | **保留** | 624 | — |
+
+结论：**要"读得深"，加预算是唯一有效手段**（`firstHitRatio` 只决定预算怎么分，不能凭空变出正文）；**要"读得多"，调低 `firstHitRatio`**。两者都不影响短记忆的召回指标：16 题离线回放三种比例都是 13/16，标定语料可达召回都是 24/46（52.2%）、寒暄误注入 0、普通请求误注入 2/25。因此默认保持 `firstHitRatio=1`（"一条深读"），与 0.2.0 的标定一致；`firstHitRatio` 是给"广度优先"部署的显式旋钮。
+
 渲染细节：截断按 **Unicode 码点**切片，不会切开代理对（emoji 不会变成半个字符）；估算器带 `+1` 的固定开销，因此预算语义是"宁少勿爆"。
 
 自动注入只在**新的真实用户输入**上触发一次：取本步最新一条 `source.kind === 'user'` 的消息，用其消息 id 作去重键；只有观察到该快照真正提交（`session/event` 中出现本插件来源）才记为已注入。工具循环、重试、被拒绝的步骤都不会重复或吞掉召回。
@@ -121,6 +136,8 @@ npm run build
 | `autoRecall` / `autoRecallMinScore` | `true` / `0.28` | 是否自动注入、注入门槛 |
 | `autoProfile` / `profileTopK` / `profileTokens` / `profileMinScore` | `false` / `1` / `128` / `0.15` | 可选稳定层；偏好意图可进入稳定层，普通问题仍需通过相关度门槛 |
 | `injectTopK` / `injectTokens` | `4` / `512` | 自动注入条数与 token 上限 |
+| `firstHitChars` | `900` | 首条正文的字符上限；受预算约束，中文默认预算下实际到不了 900 |
+| `firstHitRatio` | `1` | 首条最多占用预算的比例（0.05–1）；1 = 一条深读，调低 = 让位给更多条 |
 | `toolTopK` / `toolTokens` | `8` / `800` | 显式召回条数与 token 上限 |
 | `stubChars` | `40` | 预算不足时的一行摘要长度；0 关闭摘要降级 |
 | `discloseTruncation` | `true` | 有丢弃时在块末追加“另有 N 条未展示”（内容用 token 预先预留） |
@@ -331,7 +348,7 @@ npm run benchmark   # 自造语料离线回放
 - JSON 回退存储每次写入重写整文件，适合 ≤ 2000 条的分区；更大规模应使用存储域或 SQLite 后端。
 - 10,000 条时热召回 p95 约 25 ms、索引常驻堆约 50 MB；再大应改为倒排候选集 + 存储域/SQLite，而不是全分区扫描。
 - 自动注入块中单条正文超过 280 字符会省略（首条按 `firstHitChars` 放宽）；放不下时先降级为一行摘要，需要完整原文时调用 `memory_recall`。
-- `firstHitChars`（字符）与 `injectTokens`（token）是两套单位：默认 900 字符 / 512 tokens 下，中文首条实际在约 500 字符处就被预算截断，900 只在英文或更大预算下生效。想让长答案进入自动注入，应同时调大 `injectTokens`（这是 0.3.0 明确写出的既有张力，不是回归）。
+- `firstHitChars`（字符）与 `injectTokens`（token）是两套单位：默认 900 字符 / 512 tokens 下，中文首条实际在约 500 字符处就被预算截断，900 只在英文或更大预算下生效。实测把 `injectTokens` 提到 1024 才能让 949 字长记忆末尾的答案进入注入（详见「上下文视图与预算 v2」的实测表）；这是 0.3.0 明确写出的既有张力，不是回归。
 - 预算只约束本插件渲染出的块，不含宿主消息封装开销；`usage.tokens` 是估算值，不是分词器实测值。
 - 会话级记忆不落盘；宿主的对话历史保留策略与插件存储生命周期是两件事。
 - 自动注入的预算只约束本插件贡献的块，不包含宿主已有对话。

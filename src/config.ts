@@ -40,6 +40,8 @@ export interface DshMemConfig {
   showDates?: boolean
   /** Body cap for the top hit; longer bodies keep the answer of long replies. */
   firstHitChars?: number
+  /** Largest share of the budget the top hit may take (0.05–1); 1 disables the cap. */
+  firstHitRatio?: number
   /** Invalidate older conflicting records when a new fact supersedes them. */
   supersedeOnWrite?: boolean
   /** Similarity above which two texts are considered the same fact. */
@@ -159,6 +161,7 @@ export interface ResolvedConfig {
   dedupeHits: boolean
   showDates: boolean
   firstHitChars: number
+  firstHitRatio: number
   supersedeOnWrite: boolean
   supersedeThreshold: number
   profileTopK: number
@@ -234,6 +237,7 @@ export const DEFAULTS: ResolvedConfig = {
   dedupeHits: true,
   showDates: false,
   firstHitChars: 900,
+  firstHitRatio: 1,
   supersedeOnWrite: false,
   supersedeThreshold: 0.7,
   profileTopK: 1,
@@ -387,6 +391,7 @@ export function resolveConfig(raw: DshMemConfig | undefined): ResolvedConfig {
     dedupeHits: bool(input.dedupeHits, DEFAULTS.dedupeHits),
     showDates: bool(input.showDates, DEFAULTS.showDates),
     firstHitChars: Math.floor(clamp(input.firstHitChars, 120, 4000, DEFAULTS.firstHitChars)),
+    firstHitRatio: Math.round(clamp(input.firstHitRatio, 0.05, 1, DEFAULTS.firstHitRatio) * 100) / 100,
     supersedeOnWrite: bool(input.supersedeOnWrite, DEFAULTS.supersedeOnWrite),
     supersedeThreshold: clamp(input.supersedeThreshold, 0.5, 0.99, DEFAULTS.supersedeThreshold),
     profileTopK: Math.floor(clamp(input.profileTopK, 1, 10, DEFAULTS.profileTopK)),

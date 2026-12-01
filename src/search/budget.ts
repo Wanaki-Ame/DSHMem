@@ -126,6 +126,8 @@ export interface PackPolicy {
   readonly scoreDecay?: number
   /** Largest share of the budget one candidate may take (0.05–1); 1 disables the cap. */
   readonly perItemRatio?: number
+  /** Largest share of the budget the first candidate may take (0.05–1); 1 disables the cap. */
+  readonly firstItemRatio?: number
   /** Render a disclosure footer when candidates were dropped. */
   readonly disclose?: boolean
   /** Footer factory; receives how many candidates were omitted entirely. */
@@ -252,6 +254,8 @@ export function packCandidates(
 
   const perItemRatio = ratioOf(policy.perItemRatio, 1, 0.05, 1)
   const itemBudget = Math.max(1, Math.floor(budget * perItemRatio))
+  const firstItemRatio = ratioOf(policy.firstItemRatio, 1, 0.05, 1)
+  const firstItemBudget = Math.max(1, Math.floor(budget * firstItemRatio))
   const decay = ratioOf(policy.scoreDecay, 0, 0, 0.99)
   const disclose = policy.disclose === true && typeof policy.footer === 'function'
   const bestScore = candidates[0]?.score
@@ -281,13 +285,15 @@ export function packCandidates(
     }
 
     let line = candidate.text
-    if (estimator.estimate(line) > itemBudget) {
-      line = truncateToBudget('', line, itemBudget, estimator)
+    const itemCap = index === 0 ? Math.min(itemBudget, firstItemBudget) : itemBudget
+    if (estimator.estimate(line) > itemCap) {
+      line = truncateToBudget('', line, itemCap, estimator)
       if (line === '') {
         droppedByBudget += 1
         continue
       }
       trimmed += 1
+      if (index === 0) firstLineTruncated = true
     }
 
     const rendered = [...accepted, line].join('\n')
@@ -300,8 +306,10 @@ export function packCandidates(
     if (accepted.length === 0) {
       // The best candidate alone overflows: shorten it rather than stubbing or
       // dropping the block. A truncated body still answers "what is this
-      // about"; a stub of the only hit would not.
-      const shortened = truncateToBudget(header, candidate.text, contentBudget, estimator)
+      // about"; a stub of the only hit would not. The first-item share still
+      // applies, so a low firstItemRatio cannot be bypassed here.
+      const fallbackBudget = index === 0 ? Math.min(contentBudget, headerTokens + itemCap) : contentBudget
+      const shortened = truncateToBudget(header, candidate.text, fallbackBudget, estimator)
       if (shortened !== '') {
         accepted.push(shortened)
         acceptedIndexes.push(index)

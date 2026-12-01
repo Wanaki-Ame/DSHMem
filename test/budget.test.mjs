@@ -93,6 +93,29 @@ test('dropped candidates are disclosed in the text and stay inside the budget', 
   assert.ok(estimator.estimate(packed.text) === packed.tokens)
 })
 
+test('the first-item ratio spreads the budget across candidates', () => {
+  const estimator = createEstimator()
+  const long = `[p · fact · m1@1] ${'长'.repeat(300)}`
+  const short = '[p · fact · m2@1] 短'
+  const greedy = packCandidates('h', [{ text: long }, { text: short }], 200, estimator)
+  assert.equal(greedy.accepted, 1, 'the first hit may take the whole budget by default')
+  const spread = packCandidates('h', [{ text: long }, { text: short }], 200, estimator, { firstItemRatio: 0.5 })
+  assert.equal(spread.accepted, 2)
+  assert.ok(spread.text.includes('m1') && spread.text.includes('m2'))
+  assert.ok(spread.tokens <= 200)
+})
+
+test('the first-item ratio is respected by the single-candidate fallback', () => {
+  const estimator = createEstimator()
+  const long = `[p · fact · m1@1] ${'长'.repeat(400)}`
+  const capped = packCandidates('h', [{ text: long }], 200, estimator, { firstItemRatio: 0.4 })
+  assert.equal(capped.accepted, 1)
+  assert.equal(capped.firstLineTruncated, true)
+  assert.ok(capped.tokens <= 200)
+  const full = packCandidates('h', [{ text: long }], 200, estimator)
+  assert.ok(full.tokens > capped.tokens, 'the uncapped block keeps more of the body')
+})
+
 test('the decay gate stops weak tail candidates', () => {
   const estimator = createEstimator()
   const packed = packCandidates('h', [

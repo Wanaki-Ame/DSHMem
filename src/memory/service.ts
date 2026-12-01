@@ -599,6 +599,7 @@ export class MemoryService {
         stubChars: config.stubChars,
         disclose: config.discloseTruncation,
         scoreDecay: config.scoreDecay,
+        firstItemRatio: config.firstHitRatio,
       },
     )
     const stubIds = new Set(block.stubbedIds)
@@ -630,6 +631,9 @@ export class MemoryService {
     }
     if (block.stubbed > 0) {
       diagnostics.push(viewDiagnostic('budget-stubbed', `${block.stubbed} match(es) were shown as stubs`))
+    }
+    if (block.firstLineTruncated === true && hits.length > 0) {
+      diagnostics.push(viewDiagnostic('first-hit-capped', 'the first hit body was shortened to fit the budget; raise the budget or lower firstHitRatio to spread it'))
     }
     if (dedupeDropped > 0) {
       diagnostics.push(viewDiagnostic('dedupe-dropped', `${dedupeDropped} near-duplicate hit(s) were folded away`))

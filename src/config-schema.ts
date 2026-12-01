@@ -33,7 +33,9 @@ export const Config = z.object({
   autoProfile: z.boolean().default(false)
     .description('自动注入稳定的 global 偏好和高重要度 project 决策；默认关闭。'),
   firstHitChars: z.number().default(900)
-    .description('第一条命中的正文字符上限，默认 900。长回复（清单、步骤）的答案常在正文深处，给首条更大空间；整体仍受 token 预算约束。'),
+    .description('第一条命中的正文字符上限，默认 900。长回复（清单、步骤）的答案常在正文深处，给首条更大空间；整体仍受 token 预算约束。注意字符与 token 是两套单位：中文 512 tokens 约 500 字，900 字符在默认预算下会被预算先截断。'),
+  firstHitRatio: z.number().default(1)
+    .description('首条最多占用预算的比例（0.05–1）：1 表示首条可用满预算（默认，保持“一条深读”）；调低（如 0.55）会把预算让给更多条，代价是首条正文变浅。'),
   showDates: z.boolean().default(false)
     .description('在注入块里给每条记忆加日期前缀，时序类问题（多少天前）会更好算，代价是每条多几个 token。'),
   dedupeHits: z.boolean().default(true)

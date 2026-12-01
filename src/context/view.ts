@@ -29,6 +29,7 @@ export type MemoryViewDiagnosticCode =
   | 'vector-degraded'
   | 'budget-dropped'
   | 'budget-stubbed'
+  | 'first-hit-capped'
   | 'dedupe-dropped'
   | 'session-cap-dropped'
   | 'profile-truncated'

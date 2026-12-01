@@ -98,6 +98,8 @@ export interface MemoryBlockOptions {
   readonly scoreDecay?: number
   /** Largest share of the budget one record may take; 1 disables the cap. */
   readonly perItemRatio?: number
+  /** Largest share of the budget the first record may take; 1 disables the cap. */
+  readonly firstItemRatio?: number
   /** Footer factory override, for callers that localize the block. */
   readonly footer?: (dropped: number) => string
 }
@@ -144,6 +146,7 @@ export function renderMemoryBlock(
   })
   const packed = packCandidates(header, candidates, budget, estimator, {
     perItemRatio: options.perItemRatio ?? 1,
+    firstItemRatio: options.firstItemRatio ?? 1,
     scoreDecay: options.scoreDecay ?? 0,
     disclose: options.disclose ?? false,
     footer: options.footer ?? defaultTruncationFooter,
