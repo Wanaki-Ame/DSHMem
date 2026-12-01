@@ -31,11 +31,11 @@ npm run build
 
 | 工具 | 用途 | 关键输入 | 结果 |
 |---|---|---|---|
-| `memory_remember` | 写入记忆 | `content`、`kind`；可选 `scope`、`tags`、`importance`、`ttlSeconds` | `status`、`id`、`rev`、`warnings` |
-| `memory_recall` | 检索记忆 | `query`；可选 `topK`、`maxTokens`、`scope`、`tags`、`kind` | `hits`、`text`、`usage`、`truncated`、`hasMore` |
-| `memory_update` | 修正记忆 | `memoryId`、`expectedRev`；至少一项 `content`、`tags`、`importance`、`ttlSeconds`、`invalidate` | `id`、`rev`、`updatedAt` |
+| `memory_remember` | 写入记忆 | `content`、`kind`；可选 `scope`、`tags`、`importance`、`ttlSeconds` | `status`、`id`、`rev`、`scope`、`warnings` |
+| `memory_recall` | 检索记忆 | `query`；可选 `topK`、`maxTokens`、`scope`、`tags`、`kind` | `hits`、`text`、`usage`、`truncated`、`hasMore`、`considered`、`view` |
+| `memory_update` | 修正记忆 | `memoryId`、`expectedRev`；至少一项 `content`、`tags`、`importance`、`ttlSeconds`、`invalidate` | `id`、`rev`、`scope`、`updatedAt` |
 | `memory_forget` | 删除记忆 | `memoryId`、`expectedRev`；可选 `mode`、`reason` | `status` |
-| `memory_list` | 浏览记忆 | 可选 `scope`、`tag`、`kind`、`pageSize`、`cursor` | `items`、`total`、`nextCursor` |
+| `memory_list` | 浏览记忆 | 可选 `scope`、`tag`、`kind`、`pageSize`、`cursor`、`includeInvalidated` | `items`、`total`、`nextCursor` |
 
 写入时用 `kind` 区分事实、决定、偏好、教训或临时笔记：`fact` / `decision` / `preference` / `lesson` / `scratch`。`memory_recall` 在 token 预算内返回最佳匹配；`memory_list` 用于按时间浏览或定位待修正的 id。
 
@@ -126,6 +126,45 @@ node scripts/longmem-batch.mjs --limit 50 --sessions 20  # 真实大语料回归
 ```
 
 渲染细节：截断按 **Unicode 码点**切片，不会切开代理对（emoji 不会变成半个字符）；估算器带 `+1` 的固定开销，因此预算语义是"宁少勿爆"。
+
+#### 对话内可见：注入消息带 `view`，回合尾部一行摘要（0.3.0）
+
+`view` 不只出现在 `memory_recall` 的结构化结果里。自动注入时，宿主把同一份摘要挂到注入消息的 `source` 上：
+
+```json
+{ "kind": "dshmem", "form": "snapshot", "inputId": "…",
+  "view": { "id": "view:…", "limit": 512, "used": 233,
+            "layers": [{ "name": "profile", "records": 1 }, { "name": "recall", "records": 2 }],
+            "diagnostics": ["budget-stubbed"], "dropped": 0, "stubbed": 1 } }
+```
+
+浏览器半边注册了 `conversation.chat.turnTail`（id `dshmem-turn-view`，order 90）：它从槽位 props（`view` 或会话事件里的 `user/message` source）读取这份摘要，渲染一行
+
+```text
+记忆视图 · 3 条 · 233/512 tokens · 诊断: budget-stubbed
+```
+
+没有降级时省掉诊断段；拿不到数据时组件返回 `null`，不会在对话里留下空行。旧版 shell 没有该槽位时注册被安全跳过，配置卡不受影响。这个组件只读展示、不发请求——插件没有新增 RPC。
+
+#### `scoreDecay` 标定（默认仍为 0）
+
+`scoreDecay` 在"下一条分数低于 `最高分 × decay^位次`"时停止填充。它默认关闭，因为会改变标定行为；三套语料的实测：
+
+| `scoreDecay` | 16 题回放 | 平均 tokens | 可达召回 | 寒暄误注入 | 普通误注入 | 注入平均 tokens |
+|---|---:|---:|---|---:|---:|---:|
+| **0（默认）** | 13/16 | 43 | 24/46（52.2%） | 0 | 2/25 | 15.9 |
+| 0.4 | 13/16 | 42 | 24/46 | 0 | 2/25 | 15.8 |
+| 0.5 | 13/16 | 40 | 24/46 | 0 | 2/25 | 15.7 |
+| 0.6 | 13/16 | 38 | 24/46 | 0 | 2/25 | 14.2 |
+| 0.8 | **10/16** | 27 | 24/46 | 0 | 2/25 | 14.2 |
+
+LongMemEval-S（50 题 × 20 会话）：`decay=0.5` 与 `0.6` 的 `evidenceAt5` 48/50、`answerAt10` 42/50、`answerInHits` 21/50、多证据 29/32 全部不变，平均 tokens 2898 → 2882 / 2884。
+
+结论：**收益很小（LongMemEval 只省 0.5%），而 0.8 已经明显伤召回**，所以默认保持 0。只有在自己的语料上复跑 16 题不丢分、又确实需要压 token 时，0.5–0.6 才是合理档位。
+
+```powershell
+npm run score-decay   # 上表：16 题回放 + 标定语料，一次跑完
+```
 
 自动注入只在**新的真实用户输入**上触发一次：取本步最新一条 `source.kind === 'user'` 的消息，用其消息 id 作去重键；只有观察到该快照真正提交（`session/event` 中出现本插件来源）才记为已注入。工具循环、重试、被拒绝的步骤都不会重复或吞掉召回。
 
@@ -310,6 +349,7 @@ test/
 scripts/
   benchmark.mjs       自造语料离线回放（单跳/多跳/时序/负例）
   profile-budget.mjs  合成大语料的分层预算实验（稳定层 vs 共享预算）
+  score-decay.mjs     scoreDecay 标定（16 题回放 + 标定语料）
   audit-memory.mjs    记忆库只读体检与发布前检查
   run-host-tests.mjs  用 DSH 自带 Electron 运行时跑宿主测试
   longmem-batch.mjs   LongMemEval 批量检索评测
@@ -329,6 +369,7 @@ npm run audit:memory       # 只读体检当前 profile 的记忆库
 npm run audit:memory:strict # 发布前检查重复、过期和旧事实
 npm run benchmark   # 自造语料离线回放
 npm run profile-budget -- --records 5000 --queries 200   # 合成大语料的分层预算实验
+npm run score-decay   # scoreDecay 标定：16 题回放 + 标定语料
 ```
 
 宿主测试通过 `test/host/bootstrap.mjs` 的解析钩子，直接从已安装的 DSH 读取真实的 `defineTool`、`createUserMessage`、`defineDomain`，因此工具 schema、输出值、消息来源与存储域声明都由宿主实现校验。其中 `runtime.test.mjs` 会启动一个真实的 Cordis 组合（storage + storage-json + storage-domain + system-prompt + tools + native executor），把插件按 profile 的方式挂载进去，经真实工具注册表调用五个工具、触发真实 `agent/pre-step` 瀑布，并确认记录以 `dshmem/records/<id>.json` 落盘。缺少 `DSH_NODE_EXECUTABLE` / `DSH_INSTALL_DIR` 时这些测试自动跳过。
@@ -352,6 +393,9 @@ npm run profile-budget -- --records 5000 --queries 200   # 合成大语料的分
 | 码点安全 | 含 emoji 的长正文被截断后仍是合法 UTF-8，不会出现孤立代理对 |
 | 分层预算 | `profileTokens>0` 时 `view.layers` 为 `profile` + `recall`，稳定层先渲染、主召回拿剩余；`profileTokens=0` 时合回单层；稳定层被额度裁掉时出现 `profile-budget-capped` |
 | 大语料 | 5,000 条合成语料、512 预算下，钉住稳定层把目标命中率从 35.5% 提到 100% 且平均 token 418→233；LongMemEval-S 50 题指标不回退 |
+| 设置卡 | 浏览器配置卡渲染 `profileTokens`、`firstHitChars`、`firstHitRatio`、`stubChars`、`discloseTruncation`、`scoreDecay`、`tokenCalibration` 七个旋钮，标签走 locale |
+| 回合视图 | 注入消息 `source.view` 带 id/limit/used/layers/diagnostics；turn-tail 组件从 `view` 或会话事件读取并渲染一行，无数据时返回 `null` |
+| scoreDecay 标定 | 0/0.4/0.5/0.6 均为 13/16、可达召回 24/46、误注入不变；0.8 降到 10/16，因此默认保持 0 |
 | 自动注入去重 | 同一用户消息提交前重试只注入一次；提交后不再注入；工具步骤与被拒步骤为 0 块 |
 | 只读模式 | 写工具返回 `READ_ONLY`，recall/list 正常 |
 | 故障注入 | 存储写失败返回 `STORE_ERROR` 且内存无幽灵记录；损坏的 JSON 文件保留原文并报路径 |

@@ -34,6 +34,12 @@ window.__ModuleLoader__.load({
       autoRecallMinScore: '注入阈值（0–1）',
       injectTopK: '最多注入条数',
       injectTokens: '注入 token 预算',
+      firstHitChars: '首条正文字符上限',
+      firstHitRatio: '首条预算占比（0.05–1）',
+      stubChars: '摘要降级长度（字符，0 关闭）',
+      discloseTruncation: '披露未展示条目',
+      scoreDecay: '边际效用门限（0 关闭）',
+      tokenCalibration: 'token 估算校准（0.3–1.5）',
       readOnly: '只读模式',
       maxContentChars: '单条正文上限（字符）',
       maxRecordsPerScope: '单分区记忆上限',
@@ -57,6 +63,10 @@ window.__ModuleLoader__.load({
       loading: '正在读取配置…',
       modified: '有未保存的修改',
       restart: '改动在重启 DSH 后生效。',
+      memoryView: '记忆视图',
+      viewRecords: '条',
+      viewClean: '无降级',
+      viewDiagnostics: '诊断',
     };
 
     var en = {
@@ -72,6 +82,12 @@ window.__ModuleLoader__.load({
       autoRecallMinScore: 'Injection threshold (0–1)',
       injectTopK: 'Maximum injected records',
       injectTokens: 'Injection token budget',
+      firstHitChars: 'First hit body cap (characters)',
+      firstHitRatio: 'First hit budget share (0.05–1)',
+      stubChars: 'Stub length when a body does not fit (0 disables)',
+      discloseTruncation: 'Disclose omitted records',
+      scoreDecay: 'Marginal-utility gate (0 disables)',
+      tokenCalibration: 'Token estimate calibration (0.3–1.5)',
       readOnly: 'Read-only mode',
       maxContentChars: 'Body limit (characters)',
       maxRecordsPerScope: 'Records per partition',
@@ -95,6 +111,10 @@ window.__ModuleLoader__.load({
       loading: 'Reading configuration…',
       modified: 'Unsaved changes',
       restart: 'Changes apply after DSH restarts.',
+      memoryView: 'Memory view',
+      viewRecords: 'items',
+      viewClean: 'clean',
+      viewDiagnostics: 'diagnostics',
     };
 
     var FIELD_GROUPS = [
@@ -109,6 +129,12 @@ window.__ModuleLoader__.load({
           { path: ['autoRecallMinScore'], label: 'autoRecallMinScore', type: 'number', step: 0.01, min: 0, max: 1 },
           { path: ['injectTopK'], label: 'injectTopK', type: 'number', min: 1, max: 20 },
           { path: ['injectTokens'], label: 'injectTokens', type: 'number', min: 0, max: 8192 },
+          { path: ['firstHitChars'], label: 'firstHitChars', type: 'number', min: 120, max: 4000 },
+          { path: ['firstHitRatio'], label: 'firstHitRatio', type: 'number', step: 0.05, min: 0.05, max: 1 },
+          { path: ['stubChars'], label: 'stubChars', type: 'number', min: 0, max: 200 },
+          { path: ['discloseTruncation'], label: 'discloseTruncation', type: 'boolean' },
+          { path: ['scoreDecay'], label: 'scoreDecay', type: 'number', step: 0.05, min: 0, max: 0.95 },
+          { path: ['tokenCalibration'], label: 'tokenCalibration', type: 'number', step: 0.05, min: 0.3, max: 1.5 },
           { path: ['readOnly'], label: 'readOnly', type: 'boolean' },
           { path: ['maxContentChars'], label: 'maxContentChars', type: 'number', min: 16, max: 8000 },
           { path: ['maxRecordsPerScope'], label: 'maxRecordsPerScope', type: 'number', min: 1, max: 100000 },
@@ -335,6 +361,54 @@ window.__ModuleLoader__.load({
         h('p', { style: hintStyle }, t('restart')));
     }
 
+    /** Pick the view envelope out of an event or message list, if one is there. */
+    function viewFromList(value) {
+      if (!Array.isArray(value)) return null;
+      let found = null;
+      for (const item of value) {
+        if (item === null || typeof item !== 'object') continue;
+        const data = item.type === 'user/message' && item.data !== null && typeof item.data === 'object' ? item.data : item;
+        const source = data.source;
+        if (source !== null && typeof source === 'object' && source.kind === 'dshmem' && source.view !== undefined) found = source.view;
+      }
+      return found;
+    }
+
+    /**
+     * Find the memory view a turn carried. The turn-tail owner is not part of
+     * this plugin's API, so several documented shapes are accepted and a
+     * missing one simply renders nothing instead of throwing inside the row.
+     */
+    function readMemoryView(props) {
+      const candidates = [
+        props?.view,
+        props?.memoryView,
+        props?.session?.view,
+        viewFromList(props?.events),
+        viewFromList(props?.messages),
+        viewFromList(props?.session?.events),
+        viewFromList(props?.session?.session?.events),
+        viewFromList(props?.session?.messages),
+        viewFromList(props?.turn?.events),
+      ];
+      for (const candidate of candidates) {
+        if (candidate !== null && typeof candidate === 'object') return candidate;
+      }
+      return null;
+    }
+
+    /** Reduce a view envelope to the numbers and codes the row shows. */
+    function summarizeMemoryView(view) {
+      const layers = Array.isArray(view.layers) ? view.layers : [];
+      const diagnostics = Array.isArray(view.diagnostics) ? view.diagnostics : [];
+      return {
+        records: layers.reduce((sum, layer) => sum + (Number(layer?.records) || 0), 0),
+        used: Number(view.used) || 0,
+        limit: Number(view.limit) || 0,
+        diagnostics,
+      };
+    }
+
     var inject = ['slots', 'locale', 'configForms'];
 
     function apply(ctx) {
@@ -355,6 +429,33 @@ window.__ModuleLoader__.load({
         { name: 'plugins.row.config', key: `${NS}#${NS}` },
         renderCard,
       )), 'dshmem: row configuration card');
+      const MemoryViewTail = props => {
+        const translate = typeof props?.t === 'function' ? props.t : t;
+        const view = readMemoryView(props);
+        if (view === null) return null;
+        const summary = summarizeMemoryView(view);
+        const head = [translate('memoryView'), `${summary.records} ${translate('viewRecords')}`, `${summary.used}/${summary.limit} tokens`].join(' · ');
+        return h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', margin: '2px 0' },
+          title: summary.diagnostics.length === 0 ? translate('viewClean') : summary.diagnostics.join(', '),
+        },
+          h('span', null, head),
+          summary.diagnostics.length === 0
+            ? null
+            : h('span', { style: { color: 'var(--dsw-alias-state-warning-primary, #b45309)' } },
+              `${translate('viewDiagnostics')}: ${summary.diagnostics.join(', ')}`));
+      };
+      ctx.effect(() => {
+        try {
+          return ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register(
+            { name: 'conversation.chat.turnTail', id: 'dshmem-turn-view', order: 90 },
+            MemoryViewTail,
+          ));
+        } catch {
+          // Older shells may not declare the turn-tail slot; the card still works.
+          return () => {};
+        }
+      }, 'dshmem: turn memory view');
     }
 
     exports.apply = apply;

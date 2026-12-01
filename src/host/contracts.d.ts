@@ -122,6 +122,30 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 
   /**
+   * Compact description of the context view that produced one injection.
+   * Attached to the message source so the conversation UI can show what the
+   * turn actually read without asking the host for another round trip.
+   */
+  export interface ContextSnapshotView {
+    /** `view:<12 hex>` digest; identical inputs produce an identical id. */
+    readonly id: string
+    /** Hard token budget for the injected block. */
+    readonly limit: number
+    /** Estimated tokens actually used. */
+    readonly used: number
+    /** Estimator identity, so an estimate is never read as a measurement. */
+    readonly estimator?: string
+    /** Contributing layers in render order. */
+    readonly layers?: readonly { readonly name: string; readonly records: number }[]
+    /** Documented non-fatal conditions, such as `budget-dropped`. */
+    readonly diagnostics?: readonly string[]
+    /** Records omitted entirely. */
+    readonly dropped?: number
+    /** Records shown only as a one-line stub. */
+    readonly stubbed?: number
+  }
+
+  /**
    * Producer sources, keyed by `kind`. Declaring this plugin's own entries is
    * the documented way to add a source kind.
    */
@@ -134,6 +158,8 @@ declare module '@deepseek-ai/dsh-llm' {
       readonly sections: readonly ContextSnapshotSection[]
       /** User-message id that triggered this injection, used for commit dedupe. */
       readonly inputId: string
+      /** The compiled view this message carries, for the client turn view. */
+      readonly view?: ContextSnapshotView
     }
     /** One-off observation, such as repeated tool failures. */
     'dshmem-observer': {

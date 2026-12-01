@@ -99,6 +99,7 @@ for (const item of instances) {
       toolTokens: 4000,
       recencyBand: Number(process.env.DSHMEM_RECENCY_BAND ?? '0'),
       dedupeHits: process.env.DSHMEM_DEDUPE !== '0',
+      scoreDecay: Number(process.env.DSHMEM_SCORE_DECAY ?? '0'),
     }),
     audit: new AuditLog({ fileEnabled: false, file: '', maxEntries: 10 }),
     estimator: createEstimator(),

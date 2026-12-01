@@ -22,6 +22,10 @@
 - **分层预算** `profileTokens`（默认 128，0 = 不预留）现在真正生效：开启 `autoProfile` 且命中稳定记忆时，稳定层先按该额度渲染，主召回层使用剩余额度；两层仍是同一条消息、同一个硬预算。打包器为此改为按"层"工作（`packLayers`），每行都以"标题 + 已提交内容 + 新行"重新计数。
 - **稳定层截断诊断** `profile-budget-capped`：稳定层被自己的额度裁掉时随 `view.diagnostics` 返回。
 - **大语料验证**：新增 `scripts/profile-budget.mjs`（`npm run profile-budget`）。5,000 条合成记忆 / 200 条查询、512 预算下，`profileTokens=0` 的目标命中率 35.5%、平均 418 tokens；`profileTokens=64` 起目标命中率 100%、平均 233 tokens。LongMemEval-S（50 题 × 20 会话）分层改造前后 `evidenceAt5` 48/50、`answerAt10` 42/50、`answerInHits` 21/50 不变，`answerAt5` 37→38，tokens 2891→2898。
+- **设置卡补齐预算旋钮**：浏览器配置卡现在渲染 `firstHitChars`、`firstHitRatio`、`stubChars`、`discloseTruncation`、`scoreDecay`、`tokenCalibration`（`profileTokens` 原有），标签走 locale，保存仍写回同一配置命名空间。
+- **对话内视图摘要**：自动注入的消息 `source` 新增 `view`（id、limit、used、layers、diagnostics、dropped、stubbed）；浏览器半边注册 `conversation.chat.turnTail`（`dshmem-turn-view`），从槽位数据或会话事件读取并渲染一行"记忆视图 · N 条 · used/limit tokens · 诊断: …"。无数据返回 `null`，旧 shell 缺槽位时安全跳过，不新增 RPC。
+- **`scoreDecay` 标定**：新增 `scripts/score-decay.mjs`（`npm run score-decay`）。16 题回放与标定语料在 0/0.4/0.5/0.6 均为 13/16、可达召回 24/46、误注入不变，0.8 降到 10/16；LongMemEval-S 下 0.5/0.6 指标不变而 tokens 仅省约 0.5%。因此默认保持 0，只在自有语料复跑不丢分时再考虑 0.5–0.6。
+- **文档准确性**：README 五工具表补回真实返回/参数字段（`scope`、`considered`、`view`、`includeInvalidated`）。
 - **token 校准**：`tokenCalibration`（0.3–1.5，默认 1），估算器 id 会带上校准因子（`heuristic-cjk-v1@0.6`）。
 
 ### 修复
@@ -31,7 +35,7 @@
 
 ### 测试
 
-- 核心测试 78 → **118**（新增预算策略、分层预算、视图摘要、分档渲染、诊断、码点安全用例），宿主测试 19 项保持全绿；`npm test` 通过。
+- 核心测试 78 → **120**（新增预算策略、分层预算、视图摘要、分档渲染、诊断、码点安全、设置卡与回合视图用例），宿主测试 19 项保持全绿；`npm test` 通过。
 
 ### 文档
 

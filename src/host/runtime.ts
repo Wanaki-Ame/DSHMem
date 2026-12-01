@@ -104,6 +104,7 @@ export class MemoryRuntime {
             form: 'snapshot',
             sections: [{ name: 'dshmem', text: plan.text }],
             inputId: plan.inputId,
+            view: plan.view,
           },
         })
         this.options.audit.record({

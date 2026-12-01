@@ -24,6 +24,24 @@ export interface InjectionPlan {
   readonly tokens: number
   /** Digest of the compiled view; recorded in the audit trail. */
   readonly viewId: string
+  /** Compact view envelope attached to the injected message source. */
+  readonly view: InjectionView
+}
+
+/**
+ * The view summary carried by the injected message source. Kept structural (the
+ * host declarations live in an ambient `declare module` file) so the client
+ * half can render it without another round trip.
+ */
+export interface InjectionView {
+  readonly id: string
+  readonly limit: number
+  readonly used: number
+  readonly estimator?: string
+  readonly layers?: readonly { readonly name: string; readonly records: number }[]
+  readonly diagnostics?: readonly string[]
+  readonly dropped?: number
+  readonly stubbed?: number
 }
 
 /**
@@ -97,5 +115,15 @@ export async function planInjection(input: InjectionInput): Promise<InjectionPla
     records: result.hits.length,
     tokens: result.usage.tokens,
     viewId: result.view.id,
+    view: {
+      id: result.view.id,
+      limit: result.view.budget.limit,
+      used: result.view.budget.used,
+      estimator: result.view.budget.estimator,
+      layers: result.view.layers.map(layer => ({ name: layer.name, records: layer.records })),
+      diagnostics: result.view.diagnostics.map(diagnostic => diagnostic.code),
+      dropped: result.view.dropped,
+      stubbed: result.view.stubbed,
+    },
   }
 }
