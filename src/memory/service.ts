@@ -36,6 +36,8 @@ import type { AuditLog } from '../governance/audit.js'
 import { selectEvictions } from '../governance/capacity.js'
 import type { Eviction } from '../governance/capacity.js'
 import { renderMemoryBlock, MAX_INJECTED_CONTENT, MAX_RECALLED_CONTENT } from '../context/block.js'
+import { createMemoryView, viewDiagnostic } from '../context/view.js'
+import type { MemoryView, MemoryViewDiagnostic, MemoryViewLayer } from '../context/view.js'
 import type { TokenEstimator } from '../search/budget.js'
 import { PartitionIndex } from '../search/index.js'
 import { compareOrderable, jaccard, reciprocalRankFusion } from '../search/rank.js'
@@ -112,6 +114,8 @@ export interface MemoryHit {
   /** Best raw channel score, in that channel's units. */
   readonly score: number
   readonly updatedAt: string
+  /** Set when the rendered block could only show this record's stub. */
+  readonly stub?: boolean
 }
 
 /** Token accounting for one recall result. */
@@ -132,6 +136,8 @@ export interface RecallResult {
   readonly hasMore: boolean
   /** Number of live candidates considered before ranking. */
   readonly considered: number
+  /** Immutable description of the block that was compiled for this call. */
+  readonly view: MemoryView
 }
 
 /** Input to {@link MemoryService.update}. */
@@ -471,6 +477,7 @@ export class MemoryService {
         })),
       })
     }
+    const degradedChannels: string[] = []
     if (this.channels.length > 0 && candidates.length > 0) {
       const documents: ChannelDocument[] = [...candidates]
         .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt) || left.id.localeCompare(right.id))
@@ -491,6 +498,7 @@ export class MemoryService {
             if (items.length > 0) rankedChannels.push({ name: channel.name, items })
           } catch (error: unknown) {
             if (input.signal?.aborted) throwAbort(input.signal)
+            degradedChannels.push(channel.name)
             this.warn(`dshmem: ${channel.name} recall channel degraded: ${error instanceof Error ? error.message : String(error)}`)
           }
         }
@@ -544,6 +552,7 @@ export class MemoryService {
     // Near-identical turns often repeat the same fact; keep the higher-ranked one
     // so the budget reaches different information.
     let ordered = ranked
+    let dedupeDropped = 0
     if (config.dedupeHits) {
       const limit = Math.max(topK * 3, 30)
       const kept: typeof ranked = []
@@ -554,16 +563,21 @@ export class MemoryService {
         if (!duplicate) kept.push(entry)
       }
       if (kept.length > 0) ordered = kept
+      dedupeDropped = ranked.length - ordered.length
     }
     const cap = config.maxHitsPerSession
     const limited: MemoryRecord[] = []
     const perSession = new Map<string, number>()
+    let sessionCapDropped = 0
     for (const entry of ordered) {
       if (limited.length >= topK) break
       const sessionId = entry.record.sourceRef?.sessionId
       if (cap > 0 && sessionId !== undefined) {
         const used = perSession.get(sessionId) ?? 0
-        if (used >= cap) continue
+        if (used >= cap) {
+          sessionCapDropped += 1
+          continue
+        }
         perSession.set(sessionId, used + 1)
       }
       limited.push(entry.record)
@@ -571,12 +585,28 @@ export class MemoryService {
     const bodyLimit = input.mode === 'inject'
       ? MAX_INJECTED_CONTENT
       : Math.min(config.maxContentChars, MAX_RECALLED_CONTENT)
-    const block = renderMemoryBlock(config.header, limited, budget, this.options.estimator, bodyLimit, config.showDates, config.firstHitChars)
+    const scores = new Map(fused.map(candidate => [candidate.id, candidate.best] as const))
+    const block = renderMemoryBlock(
+      config.header,
+      limited,
+      budget,
+      this.options.estimator,
+      bodyLimit,
+      config.showDates,
+      config.firstHitChars,
+      {
+        scores,
+        stubChars: config.stubChars,
+        disclose: config.discloseTruncation,
+        scoreDecay: config.scoreDecay,
+      },
+    )
+    const stubIds = new Set(block.stubbedIds)
     const hits = limited
       .filter(record => block.ids.includes(record.id))
       .map(record => {
         const candidate = fused.find(entry => entry.id === record.id)
-        return toHit(record, candidate?.best ?? 0)
+        return toHit(record, candidate?.best ?? 0, stubIds.has(record.id))
       })
     for (const hit of hits) this.heat.set(hit.id, (this.heat.get(hit.id) ?? 0) + 1)
     this.options.audit.record({
@@ -586,6 +616,47 @@ export class MemoryService {
       sessionId: identity.sessionId,
       scope: targets.map(target => target.scope).join(','),
     })
+    const profileIds = new Set(relevantProfiles.map(record => record.id))
+    const layers: MemoryViewLayer[] = [
+      { name: 'recall', records: hits.filter(hit => !profileIds.has(hit.id)).length },
+      ...profileIds.size === 0 ? [] : [{ name: 'profile', records: hits.filter(hit => profileIds.has(hit.id)).length }],
+    ]
+    const diagnostics: MemoryViewDiagnostic[] = []
+    if (degradedChannels.length > 0) {
+      diagnostics.push(viewDiagnostic('vector-degraded', `recall channels degraded: ${degradedChannels.join(', ')}; lexical results are still complete`))
+    }
+    if (block.droppedByBudget > 0) {
+      diagnostics.push(viewDiagnostic('budget-dropped', `${block.droppedByBudget} match(es) did not fit the ${budget}-token budget`))
+    }
+    if (block.stubbed > 0) {
+      diagnostics.push(viewDiagnostic('budget-stubbed', `${block.stubbed} match(es) were shown as stubs`))
+    }
+    if (dedupeDropped > 0) {
+      diagnostics.push(viewDiagnostic('dedupe-dropped', `${dedupeDropped} near-duplicate hit(s) were folded away`))
+    }
+    if (sessionCapDropped > 0) {
+      diagnostics.push(viewDiagnostic('session-cap-dropped', `${sessionCapDropped} hit(s) exceeded the per-session cap`))
+    }
+    const profileDropped = input.includeProfile === true ? profileCandidates.length - relevantProfiles.length : 0
+    if (profileDropped > 0) {
+      diagnostics.push(viewDiagnostic('profile-truncated', `${profileDropped} stable profile record(s) did not enter this view`))
+    }
+    if (ordered.length > limited.length) {
+      diagnostics.push(viewDiagnostic('records-truncated', `${ordered.length - limited.length} ranked record(s) were cut by the hit cap`))
+    }
+    const view = createMemoryView({
+      kind: input.mode === 'inject' ? 'inject' : 'tool',
+      query: searchQuery,
+      limit: budget,
+      used: block.tokens,
+      estimator: this.options.estimator.id,
+      layers,
+      diagnostics,
+      dropped: block.skipped,
+      stubbed: block.stubbed,
+      refs: hits.map(hit => `${hit.id}@${hit.rev}`),
+      text: block.text,
+    })
     return {
       hits,
       text: block.text,
@@ -593,6 +664,7 @@ export class MemoryService {
       truncated: block.truncated || ordered.length > limited.length,
       hasMore: ordered.length > hits.length,
       considered: candidates.length,
+      view,
     }
   }
 
@@ -1125,7 +1197,7 @@ function orderableOf(record: MemoryRecord): { id: string; importance: number; up
 }
 
 /** Convert a stored record into one recall hit. */
-function toHit(record: MemoryRecord, score: number): MemoryHit {
+function toHit(record: MemoryRecord, score: number, stub = false): MemoryHit {
   return {
     id: record.id,
     rev: record.rev,
@@ -1137,6 +1209,7 @@ function toHit(record: MemoryRecord, score: number): MemoryHit {
     source: record.source,
     score: Math.round(score * 1000) / 1000,
     updatedAt: record.updatedAt,
+    ...stub ? { stub: true } : {},
   }
 }
 

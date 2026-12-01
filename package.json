@@ -1,10 +1,21 @@
 {
-  "name": "dshmem",
-  "version": "0.2.0",
+  "name": "dsh-engram",
+  "version": "0.3.0",
   "private": true,
-  "description": "Lightweight long-term memory for DeepSeek Harness: JSON storage, n-gram recall, RRF fusion, token-budgeted injection, pluggable vector/LLM providers.",
+  "description": "Engram: auditable long-term memory for DeepSeek Harness. View-level context budgeting, two-tier rendering, degradation diagnostics, n-gram recall with optional vector fusion, pluggable providers.",
   "type": "module",
   "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "dsh-engram",
+    "engram",
+    "agent-memory",
+    "long-term-memory",
+    "context-management",
+    "token-budget",
+    "local-first"
+  ],
   "engines": {
     "node": ">=22.19.0",
     "dsh": ">=0.2.2-rc.2"

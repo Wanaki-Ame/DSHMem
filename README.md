@@ -1,12 +1,16 @@
-# DSHMem
+# Engram（dsh-engram）
 
-轻量化通用记忆插件，面向 DeepSeek Harness（宿主联调版本 `0.2.2-rc.3`）。
+**可审计的长期记忆插件**，面向 DeepSeek Harness（宿主联调版本 `0.2.2-rc.3`）。Engram 是"记忆痕迹"——每一次注入都是一次可回放的编译结果，而不是一段随手拼起来的检索文本。
 
-默认零外部服务：一份本地记录、一个 n-gram 倒排索引、一个按 token 预算裁剪的注入块。向量召回与 LLM 蒸馏是可选 provider，默认关闭，不可用时自动退回词法路径，不影响主推理链路。
+默认零外部服务：一份本地记录、一个 n-gram 倒排索引、一个**带视图信封的 token 预算块**。向量召回与 LLM 蒸馏是可选 provider，默认关闭，不可用时自动退回词法路径，不影响主推理链路。
 
 ## 版本
 
-当前版本 **0.2.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 **0.3.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+
+> **改名说明（0.2.0 → 0.3.0）**：产品名从 DSHMem 改为 **Engram**，包名 `dshmem` → `dsh-engram`。内部标识全部保持不变：插件行 id 仍是 `dshmem`（profile 补丁里的 `id: dshmem` 不用改），工具名仍是 `memory_*`，存储域仍是 `dshmem`，数据目录 `~/.dsh/dshmem` 不变。升级时只需把补丁里的 `name: dshmem` 改成 `name: dsh-engram`。
+>
+> 0.3.0 的主题是**上下文视图（view）**：每次召回/注入都会返回一个不可变的 `view` 信封（预算、层、丢弃数、诊断、id 摘要），预算引擎支持分档渲染、截断披露与校准。
 
 评测脚本都在 `scripts/`，数据与用例在 `test/`：自造语料 16 题上词法 13/16、词法 + 向量 14/16；LongMemEval 与 MemoryAgentBench 的检索评测结果见 CHANGELOG。
 ## 快速开始
@@ -21,7 +25,7 @@ npm run build
 # 3. 重启 DSH，新建会话后即可用 memory_remember / memory_recall
 ```
 
-安装后可在 **插件**（左侧栏的面板列表里）找到 `DSHMem`：进入详情页的「包含的组件」列表，点 `dshmem` 这一行的「配置」即可编辑参数。停用该行会同时卸载五个工具、全部钩子和内存索引。
+安装后可在 **插件**（左侧栏的面板列表里）找到 `Engram`（安装名 `dsh-engram`）：进入详情页的「包含的组件」列表，点 `dshmem` 这一行的「配置」即可编辑参数。停用该行会同时卸载五个工具、全部钩子和内存索引。
 
 ## 五个工具
 
@@ -50,8 +54,30 @@ npm run build
 1. **特征**：正文与查询统一做 NFKC 和小写；中文取二元/三元片段与短整句；英文按词；命令、路径、点号标识符另存为完整标识符，并可精确命中。
 2. **打分**：以 IDF 加权的查询覆盖率为主，`(命中权重/查询权重)^0.6 × 0.8`，子线性压缩避免长问句被虚词稀释；完整标识符 +0.18，标签原样出现 +0.25。
 3. **多路召回**：词法通道始终启用；启用向量时向量通道也产出独立排名，两路用 RRF（k=60）融合，先按各通道原始分过阈值，再按融合分排序；同分依次比 importance、更新时间、作用域具体程度、id。
-4. **预算**：默认自动注入 ≤4 条 / 512 tokens，显式召回 ≤8 条 / 800 tokens。逐条累加后对**最终渲染串**重新计数（含标题、来源字段、分隔符），放不下就跳过并尝试下一条；预算为 0 时不插入任何内容。
-5. **计量**：内置估算器按 CJK 1 token/字、其余非空白 0.3 token/字向上取整；若宿主提供 `tokenMeter`，取两者较大值，估算模式随结果返回（`usage.estimator`）。
+4. **预算**：默认自动注入 ≤4 条 / 512 tokens，显式召回 ≤8 条 / 800 tokens。**逐条累加后对最终渲染串重新计数**（含标题、来源字段、分隔符），放不下就尝试降级为一行摘要，仍放不下才跳过。
+5. **计量**：内置估算器按 CJK 1 token/字、其余非空白 0.3 token/字向上取整；若宿主提供 `tokenMeter`，取两者较大值，估算模式随结果返回（`usage.estimator`）。`tokenCalibration` 可按实际分词器校准（DeepSeek 中文约 0.6–0.7 token/字）。
+
+### 上下文视图与预算 v2（0.3.0）
+
+每次召回/注入都编译成一个不可变的 **view**，随结果返回：
+
+| 字段 | 含义 |
+|---|---|
+| `view.id` | `view:<12 hex>` 摘要，输入 = kind + query + 预算 + 命中 `id@rev` + 渲染文本 + 诊断；同样输入必得同样 id |
+| `view.budget` | `{ limit, used, estimator }`，与 `usage` 同源 |
+| `view.layers` | 各层贡献条数：`recall`、`profile` |
+| `view.diagnostics` | 有代码的降级说明：`vector-degraded` / `budget-dropped` / `budget-stubbed` / `dedupe-dropped` / `session-cap-dropped` / `profile-truncated` / `records-truncated` |
+| `view.dropped` / `view.stubbed` | 被整条丢弃 / 只以摘要出现的条数 |
+
+预算引擎在"渲染后重新计数"这个不变量周围加了三条策略：
+
+1. **每条上限**（`stubbed` 之外）：单条不允许吃掉全部预算；默认 1（不限制），调低可让位给更多条。
+2. **分档渲染**：整条放不下时先降级为一行摘要（`stubChars`，默认 40 字符；0 关闭），保留 `scope · kind · id@rev` 和预览，模型仍能按 id 继续读；只有摘要也放不下才丢弃。
+3. **截断披露**（`discloseTruncation`，默认开）：有丢弃时在块末追加一行"另有 N 条未展示"，并**预先为这行预留 token**，保证追加后仍不超预算——模型因此不会把"预算用完"误读成"没有更多记忆"。
+
+可选的门限 `scoreDecay`（默认 0，关闭）在分数低于 `最高分 × decay^位次` 时停止填充，用于"少而准"的场景；默认关闭是因为它会改变已标定的召回结果。
+
+渲染细节：截断按 **Unicode 码点**切片，不会切开代理对（emoji 不会变成半个字符）；估算器带 `+1` 的固定开销，因此预算语义是"宁少勿爆"。
 
 自动注入只在**新的真实用户输入**上触发一次：取本步最新一条 `source.kind === 'user'` 的消息，用其消息 id 作去重键；只有观察到该快照真正提交（`session/event` 中出现本插件来源）才记为已注入。工具循环、重试、被拒绝的步骤都不会重复或吞掉召回。
 
@@ -86,7 +112,7 @@ npm run build
 
 ## 配置
 
-所有字段都有默认值，可在 **插件 → DSHMem → 配置** 卡片里填写（browser half 通过 `plugins.bundle.config` 槽渲染，直接读写同一个设置命名空间）。保存写回 profile 补丁；插件在激活时快照配置，因此**保存后需要重启 DSH**（或重新加载该插件）才生效。密钥字段带 `role('secret')`：输入框掩码，设置接口返回时会被结构性剥离，只告诉界面“已设置/未设置”，不会回传明文；卡片也只显示“已设置，留空保持不变”。
+所有字段都有默认值，可在 **插件 → Engram → 配置** 卡片里填写（browser half 通过 `plugins.bundle.config` 槽渲染，直接读写同一个设置命名空间）。保存写回 profile 补丁；插件在激活时快照配置，因此**保存后需要重启 DSH**（或重新加载该插件）才生效。密钥字段带 `role('secret')`：输入框掩码，设置接口返回时会被结构性剥离，只告诉界面“已设置/未设置”，不会回传明文；卡片也只显示“已设置，留空保持不变”。
 
 | 配置 | 默认 | 说明 |
 |---|---|---|
@@ -96,6 +122,10 @@ npm run build
 | `autoProfile` / `profileTopK` / `profileTokens` / `profileMinScore` | `false` / `1` / `128` / `0.15` | 可选稳定层；偏好意图可进入稳定层，普通问题仍需通过相关度门槛 |
 | `injectTopK` / `injectTokens` | `4` / `512` | 自动注入条数与 token 上限 |
 | `toolTopK` / `toolTokens` | `8` / `800` | 显式召回条数与 token 上限 |
+| `stubChars` | `40` | 预算不足时的一行摘要长度；0 关闭摘要降级 |
+| `discloseTruncation` | `true` | 有丢弃时在块末追加“另有 N 条未展示”（内容用 token 预先预留） |
+| `scoreDecay` | `0` | 边际效用门限（0–0.95）；大于 0 时低分尾部提前停止填充 |
+| `tokenCalibration` | `1` | token 估算校准系数（0.3–1.5）；按实际分词器调低可更填满预算 |
 | `listPageSize` / `maxContentChars` | `20` / `1000` | 列表分页；单条正文上限（Unicode 码点） |
 | `defaultImportance` / `defaultTtlSeconds` | `3` / `0` | 重要度与 TTL 默认值，0 表示不过期 |
 | `maxRecordsPerScope` / `eviction` | `2000` / `safe` | 分区容量；`safe` 只回收过期、作废、超 1 小时的 scratch |
@@ -214,8 +244,10 @@ src/
     tokenize.ts       NFKC/大小写、CJK n-gram、标识符、二元组
     index.ts          分区倒排索引与打分
     rank.ts           RRF 融合、同分规则、Jaccard
-    budget.ts         token 估算与预算装包
-  context/block.ts    注入块渲染与预算
+    budget.ts         token 估算、预算装包、分档渲染与披露（0.3.0：视图级预算）
+  context/
+    block.ts          注入块渲染（全文 + 摘要两档）与预算调用
+    view.ts           不可变上下文视图：id 摘要、层、诊断、预算（0.3.0 新增）
   storage/            记录存储接口、存储域后端、JSON 回退、选择逻辑
   governance/         容量回收、审计
   providers/          provider 契约、懒加载、向量通道、蒸馏、有界队列
@@ -238,7 +270,7 @@ scripts/
 ```powershell
 npm run typecheck   # 类型检查
 npm run build       # 输出 dist/
-npm test            # 构建 + 78 个核心测试 + 19 个宿主测试（有真实 runtime 才执行）
+npm test            # 构建 + 109 个核心测试 + 19 个宿主测试（有真实 runtime 才执行）
 npm run test:unit   # 只跑核心测试（普通 node）
 npm run test:host   # 只跑宿主测试（使用 DSH 自带 Electron 运行时）
 npm run audit:memory       # 只读体检当前 profile 的记忆库
@@ -260,7 +292,11 @@ npm run benchmark   # 自造语料离线回放
 | session 不落盘 | 会话销毁后 `memory_list` 为 0；JSON 存储在会话写入后仍为空 |
 | 并发修正 | 用旧 `rev` 再修正返回 `REV_CONFLICT`，新正文立刻替换旧索引项 |
 | 删除后不可找回 | 删除后召回为 0，重复删除返回 `absent`，重建索引（重开存储）也不会复活 |
-| 预算严格性 | 40 tokens 预算下返回条数减少且 `usage.tokens <= 40`；0 预算不产生任何块 |
+| 预算严格性 | 40 tokens 预算下返回条数减少且 `usage.tokens <= 40`；0 预算不产生任何块；有丢弃时块末出现披露行且总 token 仍不超预算 |
+| 视图信封 | 同一查询连续两次召回得到相同 `view.id`；正文、预算、`id@rev` 任一变化都会换 id；`view.budget` 与 `usage` 一致 |
+| 分档渲染 | 预算装不下整条时出现摘要行，`hits[].stub === true`，摘要仍带 `id@rev` 以便继续读取 |
+| 降级可见 | 向量通道抛错时 `view.diagnostics` 含 `vector-degraded`，词法结果仍完整返回 |
+| 码点安全 | 含 emoji 的长正文被截断后仍是合法 UTF-8，不会出现孤立代理对 |
 | 自动注入去重 | 同一用户消息提交前重试只注入一次；提交后不再注入；工具步骤与被拒步骤为 0 块 |
 | 只读模式 | 写工具返回 `READ_ONLY`，recall/list 正常 |
 | 故障注入 | 存储写失败返回 `STORE_ERROR` 且内存无幽灵记录；损坏的 JSON 文件保留原文并报路径 |
@@ -278,7 +314,7 @@ npm run benchmark   # 自造语料离线回放
 | 作废标记 | 仅在 `forget` 中删除 | 增加 `invalidatedAt`、`mode:"invalidate"` | 满足“作废标记”需求，同时保留审计痕迹 |
 | 自动写入 | `autoSave` 开关 | 仅由蒸馏 provider 写入 `session` 作用域 | 没有 provider 时不存在任何隐式写入，避免污染记忆库 |
 | 项目索引 | 持久化倒排索引 | 常驻内存、按分区懒建 | 标定实测 10k 条冷建 319 ms、热召回 p95 26 ms，够用 |
-| 正文渲染 | 单一路径 | 注入块 280 字符、显式召回 800 字符，截断带省略号 | 自动注入要省 token；显式召回是用户主动要看，应给出更多正文 |
+| 正文渲染 | 单一路径 | 注入块 280 字符、显式召回最长 1000 字符；放不下时先降级为摘要行（0.3.0），再截断。
 | 文本规范化 | 统一 NFKC | 存储与渲染保留原文（含中文标点），只在匹配与指纹时 NFKC | NFKC 会把“，：”改成 ASCII，改变用户写下的内容；匹配仍需宽度不敏感 |
 | 详情页 | 独立文档 | 不声明 `meta.detail`，功能与用法写在插件描述与 README | 宿主规范要求 `meta.detail` 只放单张功能图；纯文字说明走 README 回退 |
 | 勾子去重 | 快照来源标记 | 用户消息 id + 提交后确认 | 与宿主消息身份一致；被拒绝的步骤不会吞掉后续召回 |
@@ -294,7 +330,9 @@ npm run benchmark   # 自造语料离线回放
 - 单字中文查询不做 n-gram 扩展，仅接受标签或原文子串命中，避免召回噪声。
 - JSON 回退存储每次写入重写整文件，适合 ≤ 2000 条的分区；更大规模应使用存储域或 SQLite 后端。
 - 10,000 条时热召回 p95 约 25 ms、索引常驻堆约 50 MB；再大应改为倒排候选集 + 存储域/SQLite，而不是全分区扫描。
-- 自动注入块中单条正文超过 280 字符会省略，需要完整原文时调用 `memory_recall`（最多 1600 字符）。
+- 自动注入块中单条正文超过 280 字符会省略（首条按 `firstHitChars` 放宽）；放不下时先降级为一行摘要，需要完整原文时调用 `memory_recall`。
+- `firstHitChars`（字符）与 `injectTokens`（token）是两套单位：默认 900 字符 / 512 tokens 下，中文首条实际在约 500 字符处就被预算截断，900 只在英文或更大预算下生效。想让长答案进入自动注入，应同时调大 `injectTokens`（这是 0.3.0 明确写出的既有张力，不是回归）。
+- 预算只约束本插件渲染出的块，不含宿主消息封装开销；`usage.tokens` 是估算值，不是分词器实测值。
 - 会话级记忆不落盘；宿主的对话历史保留策略与插件存储生命周期是两件事。
 - 自动注入的预算只约束本插件贡献的块，不包含宿主已有对话。
 - 插件自身的 LLM 蒸馏与向量调用只在你显式配置 provider 后发生；默认配置下网络与模型调用为 0。

@@ -1,6 +1,12 @@
-# Insert the DSHMem host plugin. Remove this entry (or disable its row in
+# Insert the Engram host plugin. Remove this entry (or disable its row in
 # Plugins) to unload every tool, hook, and in-memory index this bundle adds.
+#
+# `id` stays `dshmem` on purpose: it is the stable identity used by the profile
+# patch, the settings namespace, and the browser half. Only the package name
+# changed in 0.3.0 (dshmem -> dsh-engram). When upgrading an existing profile,
+# rename `name: dshmem` to `name: dsh-engram`; the id and the stored data are
+# unchanged.
 - insert:
     - id: dshmem
-      name: dshmem
+      name: dsh-engram
       config: {}

@@ -56,6 +56,14 @@ export const Config = z.object({
     .description('memory_recall 一次最多返回几条。'),
   toolTokens: z.number().default(800)
     .description('memory_recall 结果的 token 上限。'),
+  stubChars: z.number().default(40)
+    .description('预算放不下整条时，降级显示的一行摘要长度（字符）。0 关闭摘要降级。'),
+  discloseTruncation: z.boolean().default(true)
+    .description('有记忆被丢弃或降级时，在注入块末尾加一行说明（“另有 N 条未展示”），让模型知道可以继续读。'),
+  scoreDecay: z.number().default(0)
+    .description('边际效用门限：下一条分数低于 最高分 × decay^位次 时停止填充（0–0.95，0 关闭）。默认关闭，因为会改变已标定的召回结果。'),
+  tokenCalibration: z.number().default(1)
+    .description('token 估算校准系数（0.3–1.5）。1 是保守默认值；DeepSeek 中文约 0.6–0.7 token/字，可据此调低以更填满预算。'),
   maxHitsPerSession: z.number().default(0)
     .description('同一次会话最多保留几条命中；0 表示不限制。实测 top-k=10 时设成 2 会丢掉 3 条答案轮次，所以默认关闭，只建议在很小的注入预算下开启。'),
   recencyBand: z.number().default(0)

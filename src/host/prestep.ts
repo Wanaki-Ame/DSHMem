@@ -22,6 +22,8 @@ export interface InjectionPlan {
   readonly records: number
   /** Estimated tokens of {@link text}. */
   readonly tokens: number
+  /** Digest of the compiled view; recorded in the audit trail. */
+  readonly viewId: string
 }
 
 /**
@@ -94,5 +96,6 @@ export async function planInjection(input: InjectionInput): Promise<InjectionPla
     text: result.text,
     records: result.hits.length,
     tokens: result.usage.tokens,
+    viewId: result.view.id,
   }
 }

@@ -111,6 +111,7 @@ export class MemoryRuntime {
           result: 'injected',
           count: plan.records,
           sessionId: payload.agent.session.id,
+          viewId: plan.viewId,
         })
         return { ...decision, messages: [...decision.messages, message] }
       } catch (error: unknown) {

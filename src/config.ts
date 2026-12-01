@@ -58,6 +58,14 @@ export interface DshMemConfig {
   toolTopK?: number
   /** Token budget for `memory_recall` results. */
   toolTokens?: number
+  /** Preview length of a one-line stub shown when a full body does not fit; 0 disables stubs. */
+  stubChars?: number
+  /** Append a disclosure line when matches were dropped or stubbed. */
+  discloseTruncation?: boolean
+  /** Stop packing once the next hit scores below `best × decay^rank`; 0 disables the gate. */
+  scoreDecay?: number
+  /** Calibration factor for the token estimator: 1 is the conservative default, lower values fill the budget more tightly. */
+  tokenCalibration?: number
   /** Default page size for `memory_list`. */
   listPageSize?: number
   /** Maximum Unicode code points accepted as one record body. */
@@ -160,6 +168,10 @@ export interface ResolvedConfig {
   injectTokens: number
   toolTopK: number
   toolTokens: number
+  stubChars: number
+  discloseTruncation: boolean
+  scoreDecay: number
+  tokenCalibration: number
   listPageSize: number
   maxContentChars: number
   defaultImportance: number
@@ -231,6 +243,10 @@ export const DEFAULTS: ResolvedConfig = {
   injectTokens: 512,
   toolTopK: 8,
   toolTokens: 800,
+  stubChars: 40,
+  discloseTruncation: true,
+  scoreDecay: 0,
+  tokenCalibration: 1,
   listPageSize: 20,
   maxContentChars: 1000,
   defaultImportance: 3,
@@ -380,6 +396,10 @@ export function resolveConfig(raw: DshMemConfig | undefined): ResolvedConfig {
     injectTokens: Math.floor(clamp(input.injectTokens, 0, 8192, DEFAULTS.injectTokens)),
     toolTopK: Math.floor(clamp(input.toolTopK, 1, 50, DEFAULTS.toolTopK)),
     toolTokens: Math.floor(clamp(input.toolTokens, 0, 16_384, DEFAULTS.toolTokens)),
+    stubChars: Math.floor(clamp(input.stubChars, 0, 200, DEFAULTS.stubChars)),
+    discloseTruncation: bool(input.discloseTruncation, DEFAULTS.discloseTruncation),
+    scoreDecay: Math.round(clamp(input.scoreDecay, 0, 0.95, DEFAULTS.scoreDecay) * 100) / 100,
+    tokenCalibration: Math.round(clamp(input.tokenCalibration, 0.3, 1.5, DEFAULTS.tokenCalibration) * 100) / 100,
     listPageSize: Math.floor(clamp(input.listPageSize, 1, 100, DEFAULTS.listPageSize)),
     maxContentChars: Math.floor(clamp(input.maxContentChars, 16, 8000, DEFAULTS.maxContentChars)),
     defaultImportance: Math.floor(clamp(input.defaultImportance, 1, 5, DEFAULTS.defaultImportance)),

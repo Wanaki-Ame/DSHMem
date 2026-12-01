@@ -23,7 +23,12 @@ import type { HostContext } from './host/types.js'
 
 export { Config } from './config-schema.js'
 
-/** Cordis plugin name used by loader diagnostics. */
+/**
+ * Cordis plugin name used by loader diagnostics and by the settings namespace.
+ * It intentionally stays `dshmem` after the 0.3.0 rename: the browser half, the
+ * profile entry id, and the storage domain all key on this identity, so changing
+ * it would orphan saved settings. The package is published as `dsh-engram`.
+ */
 export const name = 'dshmem'
 
 /** The tools registry is the one service this plugin cannot work without. */
@@ -50,7 +55,7 @@ export async function apply(ctx: HostContext, raw: DshMemConfig | undefined): Pr
     ctx.logger.warn(message)
   }
 
-  const estimator = createEstimator(asHostMeter(ctx.get('tokenMeter')))
+  const estimator = createEstimator(asHostMeter(ctx.get('tokenMeter')), config.tokenCalibration)
   const audit = new AuditLog({
     fileEnabled: config.audit.enabled && config.audit.path !== '',
     file: config.audit.path,

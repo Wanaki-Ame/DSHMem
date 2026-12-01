@@ -35,6 +35,8 @@ export interface AuditEntry {
   readonly result: string
   /** Number of affected or returned records, where meaningful. */
   readonly count?: number
+  /** Digest of the compiled context view, when the action produced one. */
+  readonly viewId?: string
 }
 
 /** Options for {@link AuditLog}. */

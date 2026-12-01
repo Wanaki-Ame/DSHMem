@@ -1,11 +1,11 @@
-// DSHMem — browser half.
+// Engram — browser half (package dsh-engram; entry id dshmem).
 //
 // Hand-authored client bundle in the DSH module-loader factory format:
 // `window.__ModuleLoader__.load({ id, factory })`. The factory receives the
 // module-table `require`, so only shell-externalized modules may be imported
 // (react / react/jsx-runtime are in the static table).
 //
-// One card on the DSHMem bundle page (Plugins → DSHMem → 配置) edits the same
+// One card on the Engram bundle page (Plugins → Engram → 配置) edits the same
 // settings namespace the host plugin registers, through the shell's
 // `configForms` service. Secret fields are write-only: the form receives
 // `vector.apiKey` only as "set / not set", never as text.
@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     var h = react.createElement;
 
     var zh = {
-      title: '记忆参数',
+      title: 'Engram · 记忆参数',
       intro: '这些值写回当前 profile 的插件配置；保存后在重新加载插件或重启 DSH 时生效。',
       base: '召回与预算',
       vector: '向量召回（可选）',
@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
     };
 
     var en = {
-      title: 'Memory settings',
+      title: 'Engram · memory settings',
       intro: 'These values are written back to the profile plugin configuration; they apply when the plugin reloads or DSH restarts.',
       base: 'Recall and budget',
       vector: 'Vector recall (optional)',

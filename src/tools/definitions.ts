@@ -159,6 +159,7 @@ export function createMemoryTools(deps: MemoryToolDeps): ToolDefinitionLike[] {
                 source: { type: 'string', required: true },
                 score: { type: 'number', required: true },
                 updatedAt: { type: 'string', required: true },
+                stub: { type: 'boolean' },
               },
             },
           },
@@ -176,6 +177,51 @@ export function createMemoryTools(deps: MemoryToolDeps): ToolDefinitionLike[] {
           truncated: { type: 'boolean', required: true },
           hasMore: { type: 'boolean', required: true },
           considered: { type: 'integer', required: true },
+          view: {
+            type: 'object',
+            additionalProperties: false,
+            required: true,
+            properties: {
+              id: { type: 'string', required: true },
+              kind: { type: 'string', required: true, enum: ['inject', 'tool'] },
+              budget: {
+                type: 'object',
+                additionalProperties: false,
+                required: true,
+                properties: {
+                  limit: { type: 'integer', required: true },
+                  used: { type: 'integer', required: true },
+                  estimator: { type: 'string', required: true },
+                },
+              },
+              layers: {
+                type: 'array',
+                required: true,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    name: { type: 'string', required: true },
+                    records: { type: 'integer', required: true },
+                  },
+                },
+              },
+              diagnostics: {
+                type: 'array',
+                required: true,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    code: { type: 'string', required: true },
+                    message: { type: 'string', required: true },
+                  },
+                },
+              },
+              dropped: { type: 'integer', required: true },
+              stubbed: { type: 'integer', required: true },
+            },
+          },
         },
       },
       render: (_args, value) => [{
@@ -206,12 +252,26 @@ export function createMemoryTools(deps: MemoryToolDeps): ToolDefinitionLike[] {
           source: hit.source,
           score: hit.score,
           updatedAt: hit.updatedAt,
+          ...hit.stub === undefined ? {} : { stub: hit.stub },
         })),
         text: result.text,
         usage: result.usage,
         truncated: result.truncated,
         hasMore: result.hasMore,
         considered: result.considered,
+        view: {
+          id: result.view.id,
+          kind: result.view.kind,
+          budget: {
+            limit: result.view.budget.limit,
+            used: result.view.budget.used,
+            estimator: result.view.budget.estimator,
+          },
+          layers: result.view.layers.map(layer => ({ name: layer.name, records: layer.records })),
+          diagnostics: result.view.diagnostics.map(diagnostic => ({ code: diagnostic.code, message: diagnostic.message })),
+          dropped: result.view.dropped,
+          stubbed: result.view.stubbed,
+        },
       }
     },
   })
