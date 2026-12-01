@@ -31,11 +31,11 @@ npm run build
 
 | 工具 | 用途 | 关键输入 | 结果 |
 |---|---|---|---|
-| `memory_remember` | 写入一条记忆 | `content`、`kind`，可选 `scope`、`tags`、`importance`、`ttlSeconds` | `status`、`id`、`rev`、`scope`、`warnings` |
-| `memory_recall` | 检索并打包 | `query`，可选 `topK`、`maxTokens`、`scope`、`tags`、`kind` | `hits`、`text`、`usage`、`truncated`、`hasMore`、`considered` |
-| `memory_update` | 修正或作废 | `memoryId`、`expectedRev`，以及至少一项 `content`/`tags`/`importance`/`ttlSeconds`/`invalidate` | `id`、`rev`、`scope`、`updatedAt` |
-| `memory_forget` | 删除或作废 | `memoryId`、`expectedRev`，可选 `mode`(`delete`/`invalidate`)、`reason` | `status`(`deleted`/`invalidated`/`absent`) |
-| `memory_list` | 浏览与查找 | 可选 `scope`、`tag`、`kind`、`pageSize`、`cursor`、`includeInvalidated` | `items`、`total`、`nextCursor` |
+| `memory_remember` | 写入一条记忆 | `content`、`kind`；可选 `scope`、`tags`、`importance`、`ttlSeconds` | `status`、`id`、`rev`、`warnings` |
+| `memory_recall` | 检索并打包 | `query`；可选 `topK`、`maxTokens`、`scope`、`tags`、`kind` | `hits`、`text`、`usage`、`truncated`、`hasMore` |
+| `memory_update` | 修正或作废 | `memoryId`、`expectedRev`；至少一项 `content`、`tags`、`importance`、`ttlSeconds`、`invalidate` | `id`、`rev`、`updatedAt` |
+| `memory_forget` | 删除或作废 | `memoryId`、`expectedRev`；可选 `mode`、`reason` | `status` |
+| `memory_list` | 浏览与查找 | 可选 `scope`、`tag`、`kind`、`pageSize`、`cursor` | `items`、`total`、`nextCursor` |
 
 写入时用 `kind` 区分事实、决定、偏好、教训或临时笔记：`fact` / `decision` / `preference` / `lesson` / `scratch`。`memory_recall` 在 token 预算内返回最佳匹配；`memory_list` 用于按时间浏览或定位待修正的 id。
 
