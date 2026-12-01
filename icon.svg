@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="dshmem-body" x1="10" y1="9" x2="27" y2="27" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6172F3" />
+      <stop offset="1" stop-color="#3F4FC4" />
+    </linearGradient>
+  </defs>
+  <rect x="4.5" y="14" width="3" height="2.4" rx="1.2" fill="#4A5AD2" />
+  <rect x="4.5" y="19.6" width="3" height="2.4" rx="1.2" fill="#4A5AD2" />
+  <rect x="28.5" y="14" width="3" height="2.4" rx="1.2" fill="#4A5AD2" />
+  <rect x="28.5" y="19.6" width="3" height="2.4" rx="1.2" fill="#4A5AD2" />
+  <rect x="7" y="9" width="22" height="18" rx="4.5" fill="url(#dshmem-body)" />
+  <path d="M12 14.4h12" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" />
+  <path d="M12 18.2h8" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" opacity="0.82" />
+  <path d="M12 22h4.6" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" opacity="0.64" />
+</svg>

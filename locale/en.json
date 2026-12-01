@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSHMem",
+    "description": "Five memory tools (remember, recall, update, forget, list) plus budgeted automatic recall over local JSON and n-gram search, with no vector service or background process required. Memories are scoped to the session, the repository, or the whole profile, and every injected block is trimmed to a token budget. Optional vector and LLM providers are off by default."
+  }
+}

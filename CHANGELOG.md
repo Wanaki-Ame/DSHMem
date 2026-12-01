@@ -1,0 +1,44 @@
+# 更新日志
+
+本文件记录 DSHMem 的版本变更。格式参考 Keep a Changelog，版本号遵循语义化版本。
+
+## [0.2.0] - 2026-11-29
+
+### 新增
+
+- **Markdown 存储后端**（`storage: markdown`）：一条记忆一个 `.md` 文件，YAML frontmatter 存结构化字段、正文原文照录，方便用户直接阅读、`grep`、手改和进 git；旧的 `memories.json` 会在首次打开时自动导入并改名为 `.migrated`。默认仍为 `domain`，避免升级后旧数据“看起来消失”。
+- **记忆审计工具** `scripts/audit-memory.mjs`（`npm run audit:memory` / `audit:memory:strict`）：检查重复与近似重复、过期记录、旧配置事实、`preference`/`lesson` 缺失、重要度集中度、同主题超过 2 条；支持 Storage Domain、JSON、Markdown 三种后端。
+- **浏览器端配置卡片**：通过 `plugins.bundle.config` 槽在插件页渲染「记忆参数」表单，直接读写同一个设置命名空间；`vector.apiKey` 为只写字段，界面掩码、接口不回传明文。
+- **向量注入双门槛**：`vector.minScore`（候选，0.45）与 `vector.minScoreInject`（自动注入，0.60）分开标定。
+- **嵌入并发**：`vector.concurrency`（默认 5，上限 5），批内顺序保持不变；`vector.timeoutMs` 默认提到 300s，`vector.injectTimeoutMs` 默认 6s——注入超时只降级当前轮，后台继续嵌入并回填缓存，避免“永远超时、缓存永远建不起来”。
+- **同会话命中上限** `maxHitsPerSession`（默认 0 = 不限制）：可选治理手段，实测在 top-k=10 下开启会丢掉答案轮次，因此默认关闭。
+- **冲突记忆的新近优先** `recencyBand`（实验项，默认 0 = 关闭）：RRF 分数落在同一窄带内时优先较新的记录。MemoryAgentBench 冲突消解 6k 规模上答案进 top-1 从 38/50 提到 42/50、top-5 保持 50/50；但 32k 规模下降到 11/20（基线 15/20），因此不做默认开启。
+- **评测驱动的两个新开关**：`dedupeHits`（同一次召回丢弃近重复命中，默认开；LongMemEval 50 题与 MemoryAgentBench 100 题上均为噪声内持平）；`supersedeOnWrite`（写入时作废高相似冲突旧记录，默认关；MemoryAgentBench 100 题无稳定收益）。`showDates`（默认关）可在注入块里给每条记忆加日期前缀，解决“证据在 top-1 但只有 yesterday、算不出多少天前”的判分发现。
+- **首条正文预算** `firstHitChars`（默认 900）：注入块给第一条命中更大空间，长回复里的答案（清单类助手回答）不再被 280 字符截断；打包器改为“首条放不下就截断”而不是丢弃整块。12 题样本上答案覆盖 5/12→6/12，平均注入 token 300→359。
+- **人工判分样例**：按完整上下文逐题判分 5 题，结论是 2 题可答、3 题不可（缺时间信息、聚合证据不足、长列表被截断）；据此加入了首条正文预算与截断回退。
+- **多证据覆盖指标**：LongMemEval 多证据题（≥2 个证据会话）在 top-10 内全部命中 29/32（91%）。- **评测**：`scripts/longmem-batch.mjs` 与 `scripts/slice-longmem.py`，基于 LongMemEval 的 `longmemeval_s` 划分（500 题 × 每题约 50 会话）做检索评测，支持 10%–20% 采样与按题型分层；`scripts/eval-profile-mix.mjs` 对照 `autoProfile` 开关对项目召回的影响；`scripts/mab-convert.py` 与 `scripts/mab-conflict-eval.mjs` 接入 MemoryAgentBench 冲突消解（456–2311 条冲突事实）。
+
+### 变更
+
+- 查询词法过滤通用对话填充词，正文索引不受影响。
+- `lexicalMode=bm25`、`queryAliases`、`autoProfile` 作为可选实验项，默认行为不变。
+- 配置页字段全部改为中文说明，并由 `volatile` 字段驱动 DSH 设置表单。
+
+### 修复
+
+- 过期/冲突记忆不会与更新后的事实同时注入（`update` 版本冲突拒绝、`invalidate` 作废、TTL 过期）。
+- 全角标点在存储与渲染中保持原样（仅匹配时做 NFKC 归一）。
+- 审计脚本对「p50 多 0.45 秒」这类表述的误报。
+
+### 已知限制
+
+- 长语料下列表逐轮排序会稀释 top-k：`longmemeval_s` 50 会话/题时证据会话 top-5 约 11/12，100 会话/题时降到 4/6。
+- 向量冷启动成本随语料线性增长（约 500 条正文 ≈ 8 秒，1000 条 ≈ 22 秒）。
+- 聚合类问题（求和、计数、平均）检索层无法给出答案，只能保证证据进上下文。
+
+## [0.1.0] - 2026-11-23
+
+首个可用版本：五个记忆工具、词法 n-gram 召回 + RRF、token 预算注入、作用域与版本治理、TTL/容量回收、审计与观测、可选向量与 LLM 蒸馏 provider。
+
+
+

@@ -1,0 +1,6 @@
+# Insert the DSHMem host plugin. Remove this entry (or disable its row in
+# Plugins) to unload every tool, hook, and in-memory index this bundle adds.
+- insert:
+    - id: dshmem
+      name: dshmem
+      config: {}

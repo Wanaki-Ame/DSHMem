@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "DSHMem 记忆",
+    "description": "提供 remember、recall、update、forget、list 五个记忆工具，并在每次新提问前按 token 预算自动召回；默认只用本地 JSON 与 n-gram 检索，不需要向量服务或后台进程。记忆可存放在会话、当前仓库或整个 profile，可选向量与 LLM 增强默认关闭。"
+  }
+}
