@@ -3,12 +3,15 @@
  *
  * The invariant this module keeps is simple and worth stating: **a block is
  * measured as the exact text that will be shown, never as the sum of its
- * parts**. Every candidate is priced together with the header and the lines
- * already accepted, so protocol overhead can never push a block over budget.
+ * parts**. Every candidate is priced together with the text already committed —
+ * the header, earlier layers, and earlier lines — so protocol overhead can never
+ * push a block over budget.
  *
- * Around that invariant the packer applies three policies that a pure
+ * Around that invariant the packer applies four policies that a pure
  * fill-to-the-cap greedy loop cannot express:
  *
+ * - ordered layers, each with its own allowance, so a "profile" layer can be
+ *   pinned while the ranked layer only gets what is left;
  * - a per-item share, so one long hit cannot consume the whole budget;
  * - an optional relevance decay, so weak tail matches do not crowd out the
  *   strong ones (off by default: it changes calibrated recall);
@@ -19,9 +22,8 @@
  * The default estimator is deliberately conservative for mixed Chinese/English
  * text and never needs a model or a network call; a host meter, when one is
  * available, may only raise the count. `createEstimator` accepts a calibration
- * factor for deployments that know their tokenizer (DeepSeek CJK text averages
- * well below one token per character); the default factor of 1 keeps the
- * historical, safety-first behaviour.
+ * factor for deployments that know their tokenizer; the default factor of 1
+ * keeps the historical, safety-first behaviour.
  * @module dshmem/search/budget
  */
 
@@ -124,14 +126,45 @@ export interface PackPolicy {
    * `bestScore × decay^rank`; 0 (the default) disables the gate.
    */
   readonly scoreDecay?: number
-  /** Largest share of the budget one candidate may take (0.05–1); 1 disables the cap. */
+  /** Largest share of a layer's allowance one candidate may take (0.05–1); 1 disables the cap. */
   readonly perItemRatio?: number
-  /** Largest share of the budget the first candidate may take (0.05–1); 1 disables the cap. */
+  /** Default first-candidate share for layers that do not set their own. */
   readonly firstItemRatio?: number
   /** Render a disclosure footer when candidates were dropped. */
   readonly disclose?: boolean
   /** Footer factory; receives how many candidates were omitted entirely. */
   readonly footer?: (dropped: number) => string
+}
+
+/**
+ * One ordered block of candidates packed under its own allowance.
+ *
+ * `extraTokens` is relative: the layer may use that many tokens **beyond** the
+ * text already committed by the header and earlier layers. That is what makes a
+ * pinned layer possible — the profile layer gets a fixed allowance, and the
+ * ranked layer's absolute limit stays the total budget, so it automatically
+ * receives exactly the remainder.
+ */
+export interface PackLayer {
+  readonly candidates: readonly PackCandidate[]
+  /** Additional tokens this layer may spend; omitted means "whatever is left". */
+  readonly extraTokens?: number
+  /** First-candidate share for this layer; defaults to the policy value. */
+  readonly firstItemRatio?: number
+}
+
+/** Per-layer result: positions are local to that layer. */
+export interface PackedLayer {
+  readonly acceptedIndexes: readonly number[]
+  readonly stubbedIndexes: readonly number[]
+  /** Candidates represented in this layer's text. */
+  readonly accepted: number
+  /** Candidates from this layer omitted entirely. */
+  readonly dropped: number
+  /** Candidates shown only as a stub. */
+  readonly stubbed: number
+  /** Whether this layer's first accepted line had to be shortened. */
+  readonly firstLineTruncated?: boolean
 }
 
 /** One rendered block after packing. */
@@ -150,9 +183,9 @@ export interface PackedBlock {
   readonly accepted: number
   /** Number of candidates represented by their stub. */
   readonly stubbed: number
-  /** Positions in the input list of accepted candidates, in output order. */
+  /** Positions in a single-layer input; concatenated for multi-layer blocks. */
   readonly acceptedIndexes: readonly number[]
-  /** Positions in the input list of candidates represented by their stub. */
+  /** Positions (per layer) of candidates represented by their stub. */
   readonly stubbedIndexes: readonly number[]
   /** Candidates dropped because no rendering fitted the remaining budget. */
   readonly droppedByBudget: number
@@ -162,6 +195,8 @@ export interface PackedBlock {
   readonly firstLineTruncated?: boolean
   /** Disclosure line appended to {@link text}, when one was added. */
   readonly footer?: string
+  /** Per-layer accounting, in input order. */
+  readonly layers: readonly PackedLayer[]
 }
 
 const ELLIPSIS = '…'
@@ -197,9 +232,8 @@ export function truncateToBudget(
       low = 1
       continue
     }
-    const candidate = characters.slice(0, middle).join('')
     if (estimator.estimate(render(middle)) <= budget) {
-      best = `${candidate}${suffix}`
+      best = `${characters.slice(0, middle).join('')}${suffix}`
       low = middle + 1
     } else {
       high = middle - 1
@@ -214,74 +248,62 @@ function ratioOf(value: number | undefined, fallback: number, minimum: number, m
   return Math.min(maximum, Math.max(minimum, value))
 }
 
-/**
- * Pack candidate lines under a hard token budget.
- *
- * The accepted set is measured as the complete final text on every step, so the
- * hard budget always holds. A candidate that does not fit is first retried as
- * its stub, then skipped; only the first candidate is shortened in place, so a
- * block is never empty while one hit could still be shown.
- * @param header - fixed first line of the block.
- * @param candidates - rendered candidates, best first.
- * @param budget - maximum tokens for the whole block; 0 inserts nothing.
- * @param estimator - token estimator to use.
- * @param policy - optional per-item, decay, and disclosure policies.
- * @returns the packed block.
- */
-export function packCandidates(
-  header: string,
+/** Join committed text with new lines without introducing a leading newline. */
+function joinText(prefix: string, lines: readonly string[]): string {
+  if (lines.length === 0) return prefix
+  return prefix === '' ? lines.join('\n') : `${prefix}\n${lines.join('\n')}`
+}
+
+/** Mutable state of one layer pass. */
+interface LayerPass {
+  readonly lines: string[]
+  readonly acceptedIndexes: number[]
+  readonly stubbedIndexes: number[]
+  stubbed: number
+  droppedByBudget: number
+  droppedByScore: number
+  trimmed: number
+  firstLineTruncated: boolean
+}
+
+/** Pack one layer into `prefix`, never exceeding `absoluteLimit` tokens. */
+function packLayer(
+  prefix: string,
   candidates: readonly PackCandidate[],
-  budget: number,
+  absoluteLimit: number,
   estimator: TokenEstimator,
-  policy: PackPolicy = {},
-): PackedBlock {
-  const empty: PackedBlock = {
-    text: '',
-    tokens: 0,
-    included: false,
-    truncated: candidates.length > 0,
-    skipped: candidates.length,
-    accepted: 0,
-    stubbed: 0,
+  perItemRatio: number,
+  firstItemRatio: number,
+  scoreDecay: number,
+): LayerPass {
+  const pass: LayerPass = {
+    lines: [],
     acceptedIndexes: [],
     stubbedIndexes: [],
+    stubbed: 0,
     droppedByBudget: 0,
     droppedByScore: 0,
+    trimmed: 0,
+    firstLineTruncated: false,
   }
-  if (budget <= 0 || candidates.length === 0) return empty
-  const headerTokens = estimator.estimate(header)
-  if (headerTokens > budget) return empty
-
-  const perItemRatio = ratioOf(policy.perItemRatio, 1, 0.05, 1)
-  const itemBudget = Math.max(1, Math.floor(budget * perItemRatio))
-  const firstItemRatio = ratioOf(policy.firstItemRatio, 1, 0.05, 1)
-  const firstItemBudget = Math.max(1, Math.floor(budget * firstItemRatio))
-  const decay = ratioOf(policy.scoreDecay, 0, 0, 0.99)
-  const disclose = policy.disclose === true && typeof policy.footer === 'function'
+  if (candidates.length === 0) return pass
+  if (absoluteLimit <= 0) {
+    pass.droppedByBudget = candidates.length
+    return pass
+  }
+  const prefixTokens = estimator.estimate(prefix)
+  const allowance = Math.max(1, absoluteLimit - prefixTokens)
+  const itemBudget = Math.max(1, Math.floor(allowance * perItemRatio))
+  const firstItemBudget = Math.max(1, Math.floor(allowance * firstItemRatio))
   const bestScore = candidates[0]?.score
-  const footerOf = (dropped: number): string => policy.footer?.(dropped) ?? ''
-  // Reserve room for the disclosure line up front so the hard budget still
-  // holds after it is appended; the worst case is one digit per omitted item.
-  const reserved = disclose ? estimator.estimate(footerOf(candidates.length)) : 0
-  const contentBudget = Math.max(headerTokens, budget - reserved)
-
-  const accepted: string[] = []
-  const acceptedIndexes: number[] = []
-  const stubbedIndexes: number[] = []
-  let stubbed = 0
-  let droppedByBudget = 0
-  let droppedByScore = 0
-  let trimmed = 0
-  let firstLineTruncated = false
 
   for (let index = 0; index < candidates.length; index += 1) {
     const candidate = candidates[index]
     if (candidate === undefined) continue
-    if (decay > 0 && bestScore !== undefined && candidate.score !== undefined && index > 0) {
-      if (candidate.score < bestScore * Math.pow(decay, index)) {
-        droppedByScore = candidates.length - index
-        break
-      }
+    if (scoreDecay > 0 && bestScore !== undefined && candidate.score !== undefined && index > 0
+      && candidate.score < bestScore * Math.pow(scoreDecay, index)) {
+      pass.droppedByScore = candidates.length - index
+      break
     }
 
     let line = candidate.text
@@ -289,90 +311,178 @@ export function packCandidates(
     if (estimator.estimate(line) > itemCap) {
       line = truncateToBudget('', line, itemCap, estimator)
       if (line === '') {
-        droppedByBudget += 1
+        pass.droppedByBudget += 1
         continue
       }
-      trimmed += 1
-      if (index === 0) firstLineTruncated = true
+      pass.trimmed += 1
+      if (index === 0) pass.firstLineTruncated = true
     }
 
-    const rendered = [...accepted, line].join('\n')
-    if (estimator.estimate(`${header}\n${rendered}`) <= contentBudget) {
-      accepted.push(line)
-      acceptedIndexes.push(index)
+    if (estimator.estimate(joinText(prefix, [...pass.lines, line])) <= absoluteLimit) {
+      pass.lines.push(line)
+      pass.acceptedIndexes.push(index)
       continue
     }
 
-    if (accepted.length === 0) {
+    if (pass.acceptedIndexes.length === 0) {
       // The best candidate alone overflows: shorten it rather than stubbing or
       // dropping the block. A truncated body still answers "what is this
       // about"; a stub of the only hit would not. The first-item share still
       // applies, so a low firstItemRatio cannot be bypassed here.
-      const fallbackBudget = index === 0 ? Math.min(contentBudget, headerTokens + itemCap) : contentBudget
-      const shortened = truncateToBudget(header, candidate.text, fallbackBudget, estimator)
+      const fallbackLimit = index === 0 ? Math.min(absoluteLimit, prefixTokens + itemCap) : absoluteLimit
+      const shortened = truncateToBudget(prefix, candidate.text, fallbackLimit, estimator)
       if (shortened !== '') {
-        accepted.push(shortened)
-        acceptedIndexes.push(index)
-        firstLineTruncated = true
-        trimmed += 1
+        pass.lines.push(shortened)
+        pass.acceptedIndexes.push(index)
+        pass.firstLineTruncated = true
+        pass.trimmed += 1
         continue
       }
     }
 
-    if (candidate.stub !== undefined && candidate.stub !== '') {
-      const stubRendered = [...accepted, candidate.stub].join('\n')
-      if (estimator.estimate(`${header}\n${stubRendered}`) <= contentBudget) {
-        accepted.push(candidate.stub)
-        acceptedIndexes.push(index)
-        stubbedIndexes.push(index)
-        stubbed += 1
-        trimmed += 1
-        continue
-      }
+    if (candidate.stub !== undefined && candidate.stub !== ''
+      && estimator.estimate(joinText(prefix, [...pass.lines, candidate.stub])) <= absoluteLimit) {
+      pass.lines.push(candidate.stub)
+      pass.acceptedIndexes.push(index)
+      pass.stubbedIndexes.push(index)
+      pass.stubbed += 1
+      pass.trimmed += 1
+      continue
     }
 
-    droppedByBudget += 1
+    pass.droppedByBudget += 1
+  }
+  return pass
+}
+
+/**
+ * Pack ordered layers under one hard token budget.
+ *
+ * Each layer may spend `extraTokens` beyond the text already committed, so a
+ * pinned layer consumes a fixed slice and the next layer gets exactly the
+ * remainder. The whole block is re-measured on every accepted line, so the hard
+ * budget holds across layers, including the disclosure footer.
+ * @param header - fixed first line of the block.
+ * @param layers - ordered candidate layers.
+ * @param budget - maximum tokens for the whole block; 0 inserts nothing.
+ * @param estimator - token estimator to use.
+ * @param policy - optional per-item, decay, and disclosure policies.
+ * @returns the packed block with per-layer accounting.
+ */
+export function packLayers(
+  header: string,
+  layers: readonly PackLayer[],
+  budget: number,
+  estimator: TokenEstimator,
+  policy: PackPolicy = {},
+): PackedBlock {
+  const totalCandidates = layers.reduce((sum, layer) => sum + layer.candidates.length, 0)
+  const empty: PackedBlock = {
+    text: '',
+    tokens: 0,
+    included: false,
+    truncated: totalCandidates > 0,
+    skipped: totalCandidates,
+    accepted: 0,
+    stubbed: 0,
+    acceptedIndexes: [],
+    stubbedIndexes: [],
+    droppedByBudget: 0,
+    droppedByScore: 0,
+    layers: layers.map(layer => ({
+      acceptedIndexes: [],
+      stubbedIndexes: [],
+      accepted: 0,
+      dropped: layer.candidates.length,
+      stubbed: 0,
+    })),
+  }
+  if (budget <= 0 || layers.length === 0 || totalCandidates === 0) return empty
+  const headerTokens = estimator.estimate(header)
+  if (headerTokens > budget) return empty
+
+  const perItemRatio = ratioOf(policy.perItemRatio, 1, 0.05, 1)
+  const decay = ratioOf(policy.scoreDecay, 0, 0, 0.99)
+  const disclose = policy.disclose === true && typeof policy.footer === 'function'
+  const footerOf = (dropped: number): string => policy.footer?.(dropped) ?? ''
+  // Reserve room for the disclosure line up front so the hard budget still
+  // holds after it is appended; the worst case is one digit per omitted item.
+  const reserved = disclose ? estimator.estimate(footerOf(totalCandidates)) : 0
+  const cap = Math.max(headerTokens, budget - reserved)
+
+  let prefix = header
+  const passes: LayerPass[] = []
+  for (const layer of layers) {
+    const allowance = layer.extraTokens === undefined
+      ? cap
+      : Math.min(cap, estimator.estimate(prefix) + Math.max(0, layer.extraTokens))
+    const pass = packLayer(
+      prefix,
+      layer.candidates,
+      allowance,
+      estimator,
+      perItemRatio,
+      ratioOf(layer.firstItemRatio ?? policy.firstItemRatio, 1, 0.05, 1),
+      decay,
+    )
+    passes.push(pass)
+    prefix = joinText(prefix, pass.lines)
   }
 
-  if (accepted.length === 0) {
+  const acceptedOf = (): number => passes.reduce((sum, pass) => sum + pass.lines.length, 0)
+  const droppedByScore = passes.reduce((sum, pass) => sum + pass.droppedByScore, 0)
+  const droppedByBudget = passes.reduce((sum, pass) => sum + pass.droppedByBudget, 0)
+  const stubbed = passes.reduce((sum, pass) => sum + pass.stubbed, 0)
+  const trimmed = passes.reduce((sum, pass) => sum + pass.trimmed, 0)
+  const firstLineTruncated = passes.some(pass => pass.firstLineTruncated)
+
+  if (acceptedOf() === 0) {
     return {
       ...empty,
-      skipped: candidates.length,
-      stubbed: 0,
-      droppedByBudget: candidates.length - droppedByScore,
+      skipped: totalCandidates,
+      droppedByBudget: totalCandidates - droppedByScore,
       droppedByScore,
     }
   }
 
-  let dropped = candidates.length - accepted.length - droppedByScore
+  let dropped = totalCandidates - acceptedOf() - droppedByScore
   let footer: string | undefined
-  let text = [header, ...accepted].join('\n')
+  let text = prefix
   if (disclose && dropped > 0) {
     let candidateFooter = footerOf(dropped)
     // Trim from the tail until the footer fits; the reservation makes this loop
     // a safety net rather than the common path.
-    while (candidateFooter !== '' && accepted.length > 0
-      && estimator.estimate(`${header}\n${[...accepted, candidateFooter].join('\n')}`) > budget) {
-      accepted.pop()
-      const popped = acceptedIndexes.pop()
-      if (popped !== undefined && stubbedIndexes[stubbedIndexes.length - 1] === popped) {
-        stubbedIndexes.pop()
-        stubbed = Math.max(0, stubbed - 1)
+    while (candidateFooter !== '' && acceptedOf() > 0
+      && estimator.estimate(`${joinText(header, passes.flatMap(pass => pass.lines))}\n${candidateFooter}`) > budget) {
+      let popped = false
+      for (let index = passes.length - 1; index >= 0; index -= 1) {
+        const pass = passes[index]
+        if (pass === undefined || pass.lines.length === 0) continue
+        pass.lines.pop()
+        const accepted = pass.acceptedIndexes.pop()
+        if (accepted !== undefined && pass.stubbedIndexes[pass.stubbedIndexes.length - 1] === accepted) {
+          pass.stubbedIndexes.pop()
+          pass.stubbed = Math.max(0, pass.stubbed - 1)
+        }
+        popped = true
+        break
       }
-      dropped = candidates.length - accepted.length - droppedByScore
+      if (!popped) break
+      dropped = totalCandidates - acceptedOf() - droppedByScore
       candidateFooter = footerOf(dropped)
     }
-    if (accepted.length > 0 && candidateFooter !== '') {
+    const finalText = joinText(header, passes.flatMap(pass => pass.lines))
+    if (acceptedOf() > 0 && candidateFooter !== '') {
       footer = candidateFooter
-      text = [header, ...accepted, footer].join('\n')
+      text = `${finalText}\n${footer}`
     }
   }
 
-  if (accepted.length === 0) {
+  if (acceptedOf() === 0) {
     return {
       ...empty,
-      skipped: candidates.length,
-      droppedByBudget: candidates.length - droppedByScore,
+      skipped: totalCandidates,
+      droppedByBudget: totalCandidates - droppedByScore,
       droppedByScore,
     }
   }
@@ -383,15 +493,43 @@ export function packCandidates(
     included: true,
     truncated: dropped > 0 || stubbed > 0 || trimmed > 0 || firstLineTruncated,
     skipped: dropped,
-    accepted: accepted.length,
+    accepted: acceptedOf(),
     stubbed,
-    acceptedIndexes,
-    stubbedIndexes,
+    acceptedIndexes: passes.flatMap(pass => pass.acceptedIndexes),
+    stubbedIndexes: passes.flatMap(pass => pass.stubbedIndexes),
     droppedByBudget: Math.max(droppedByBudget, dropped - droppedByScore),
     droppedByScore,
     ...firstLineTruncated ? { firstLineTruncated: true } : {},
     ...footer === undefined ? {} : { footer },
+    layers: passes.map((pass, index) => ({
+      acceptedIndexes: pass.acceptedIndexes,
+      stubbedIndexes: pass.stubbedIndexes,
+      accepted: pass.lines.length,
+      dropped: (layers[index]?.candidates.length ?? 0) - pass.lines.length,
+      stubbed: pass.stubbed,
+      ...pass.firstLineTruncated ? { firstLineTruncated: true } : {},
+    })),
   }
+}
+
+/**
+ * Pack one flat candidate list. Thin wrapper over {@link packLayers} kept for
+ * callers that have no layering.
+ * @param header - fixed first line of the block.
+ * @param candidates - rendered candidates, best first.
+ * @param budget - maximum tokens for the whole block.
+ * @param estimator - token estimator.
+ * @param policy - optional per-item, decay, and disclosure policies.
+ * @returns the packed block.
+ */
+export function packCandidates(
+  header: string,
+  candidates: readonly PackCandidate[],
+  budget: number,
+  estimator: TokenEstimator,
+  policy: PackPolicy = {},
+): PackedBlock {
+  return packLayers(header, [{ candidates }], budget, estimator, policy)
 }
 
 /**

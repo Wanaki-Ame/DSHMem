@@ -47,7 +47,7 @@ export const Config = z.object({
   profileTopK: z.number().default(1)
     .description('稳定记忆最多注入几条。'),
   profileTokens: z.number().default(128)
-    .description('稳定记忆注入 token 预算。'),
+    .description('稳定记忆层的固定 token 预算（默认 128）。开启 autoProfile 且命中稳定记忆时，这一层先按该额度渲染，主召回自动使用剩余额度；0 表示不单独预留（稳定记忆与普通命中共用一份预算）。'),
   profileMinScore: z.number().default(0.15)
     .description('稳定记忆进入自动召回所需的最低词法相关度；避免无关问题被强行注入。'),
   injectTopK: z.number().default(4)

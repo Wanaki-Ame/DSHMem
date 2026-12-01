@@ -31,11 +31,13 @@ npm run build
 
 | 工具 | 用途 | 关键输入 | 结果 |
 |---|---|---|---|
-| `memory_remember` | 保存一条可独立修正的事实、决定、偏好、教训或临时笔记 | `content`、`kind`，可选 `scope`、`tags`、`importance`、`ttlSeconds` | `status`、`id`、`rev`、`scope`、`warnings` |
-| `memory_recall` | 检索并返回预算内的最佳匹配 | `query`，可选 `topK`、`maxTokens`、`scope`、`tags`、`kind` | `hits`、`text`、`usage`、`truncated`、`hasMore`、`considered` |
-| `memory_update` | 就地修正或作废一条记忆 | `memoryId`、`expectedRev`，以及至少一项 `content`/`tags`/`importance`/`ttlSeconds`/`invalidate` | `id`、`rev`、`scope`、`updatedAt` |
-| `memory_forget` | 删除或作废一条记忆 | `memoryId`、`expectedRev`，可选 `mode`(`delete`/`invalidate`)、`reason` | `status`(`deleted`/`invalidated`/`absent`) |
-| `memory_list` | 按时间浏览摘要，或查找待修正的 id | 可选 `scope`、`tag`、`kind`、`pageSize`、`cursor`、`includeInvalidated` | `items`、`total`、`nextCursor` |
+| `memory_remember` | 写入一条记忆 | `content`、`kind`，可选 `scope`、`tags`、`importance`、`ttlSeconds` | `status`、`id`、`rev`、`scope`、`warnings` |
+| `memory_recall` | 检索并打包 | `query`，可选 `topK`、`maxTokens`、`scope`、`tags`、`kind` | `hits`、`text`、`usage`、`truncated`、`hasMore`、`considered` |
+| `memory_update` | 修正或作废 | `memoryId`、`expectedRev`，以及至少一项 `content`/`tags`/`importance`/`ttlSeconds`/`invalidate` | `id`、`rev`、`scope`、`updatedAt` |
+| `memory_forget` | 删除或作废 | `memoryId`、`expectedRev`，可选 `mode`(`delete`/`invalidate`)、`reason` | `status`(`deleted`/`invalidated`/`absent`) |
+| `memory_list` | 浏览与查找 | 可选 `scope`、`tag`、`kind`、`pageSize`、`cursor`、`includeInvalidated` | `items`、`total`、`nextCursor` |
+
+写入时用 `kind` 区分事实、决定、偏好、教训或临时笔记：`fact` / `decision` / `preference` / `lesson` / `scratch`。`memory_recall` 在 token 预算内返回最佳匹配；`memory_list` 用于按时间浏览或定位待修正的 id。
 
 失败使用稳定错误码：`SCOPE_UNAVAILABLE`、`INVALID_INPUT`、`REV_CONFLICT`、`DUPLICATE_MEMORY`、`CAPACITY_REACHED`、`READ_ONLY`、`NOT_FOUND`、`STORE_ERROR`、`CLOSED`。所有写操作都要求 `expectedRev`，并发修正只有一个能成功。
 
@@ -92,6 +94,37 @@ npm run build
 
 结论：**要"读得深"，加预算是唯一有效手段**（`firstHitRatio` 只决定预算怎么分，不能凭空变出正文）；**要"读得多"，调低 `firstHitRatio`**。两者都不影响短记忆的召回指标：16 题离线回放三种比例都是 13/16，标定语料可达召回都是 24/46（52.2%）、寒暄误注入 0、普通请求误注入 2/25。因此默认保持 `firstHitRatio=1`（"一条深读"），与 0.2.0 的标定一致；`firstHitRatio` 是给"广度优先"部署的显式旋钮。
 
+#### 分层预算：稳定层固定，主召回拿剩余（0.3.0 落地 + 大语料实测）
+
+`profileTokens` 以前只是一个没被使用的配置项。0.3.0 把它变成**真正的分层预算**：
+
+```
+预算 B（injectTokens / toolTokens）
+├─ 稳定层（autoProfile 命中时）：先按 profileTokens 渲染，最多花 P 个 token
+└─ 主召回层：绝对上限仍是 B，因此自动拿到 B − 已用 的剩余额度
+```
+
+两层拼成**同一条消息、同一个硬预算**：每渲染一行都用"标题 + 已提交内容 + 新行"重新计数，追加披露行时也会为它预留 token。`profileTokens=0` 表示不单独预留，稳定记忆退回主预算（等价于旧行为）；稳定层被自己的额度裁掉时，`view.diagnostics` 给出 `profile-budget-capped`。
+
+**为什么值得做**（合成语料，5,000 条记忆 / 200 条查询，每条查询恰好对应"一条长稳定偏好 + 一条目标事实"）：
+
+| 配置 | 平均 tokens | 平均命中 | 目标命中率 | profile 层 | p50 / p95 |
+|---|---:|---:|---:|---:|---:|
+| `profileTokens=0`，`injectTokens=512` | 418 | 1.4 | **35.5%** | — | 5.9 / 10.3 ms |
+| `profileTokens=64`，512 | 233 | 2.0 | **100%** | 100% | 5.3 / 8.6 ms |
+| `profileTokens=128`，512 | 277 | 2.0 | 100% | 100% | 5.4 / 8.2 ms |
+| `profileTokens=256`，512 | 340 | 2.0 | 100% | 100% | 5.1 / 6.3 ms |
+| `profileTokens=0`，`injectTokens=1024` | 485 | 2.0 | 100% | — | 5.3 / 8.9 ms |
+
+读法：在默认的 512 预算下，一条 520 字的稳定偏好会**吃掉整份共享预算**，目标事实进不来（命中率 35.5%）；把稳定层钉到 64 token 后，目标事实稳定进入（100%），而平均 token 反而从 418 降到 233——不是"多给"，而是"分对"。预算放宽到 1024 时两种做法都能命中，所以分层预算的价值集中在**紧预算**，也就是自动注入的默认场景。
+
+大语料回归（LongMemEval-S，50 题 × 每题目 20 个会话的真实语料）：分层改造前后 `evidenceAt5` 48/50、`answerAt10` 42/50、`answerInHits` 21/50 不变，`answerAt5` 37→38（噪声内），平均 tokens 2891→2898。复现命令：
+
+```powershell
+npm run profile-budget -- --records 5000 --queries 200   # 合成大语料分层预算实验
+node scripts/longmem-batch.mjs --limit 50 --sessions 20  # 真实大语料回归（需 .calib/longmemeval_s.json）
+```
+
 渲染细节：截断按 **Unicode 码点**切片，不会切开代理对（emoji 不会变成半个字符）；估算器带 `+1` 的固定开销，因此预算语义是"宁少勿爆"。
 
 自动注入只在**新的真实用户输入**上触发一次：取本步最新一条 `source.kind === 'user'` 的消息，用其消息 id 作去重键；只有观察到该快照真正提交（`session/event` 中出现本插件来源）才记为已注入。工具循环、重试、被拒绝的步骤都不会重复或吞掉召回。
@@ -134,7 +167,8 @@ npm run build
 | `enabled` / `readOnly` | `true` / `false` | 总开关；只读时仍可 recall、list、自动召回 |
 | `defaultScope` / `allowGlobal` | `project` / `true` | 默认写入级别；是否开放 global |
 | `autoRecall` / `autoRecallMinScore` | `true` / `0.28` | 是否自动注入、注入门槛 |
-| `autoProfile` / `profileTopK` / `profileTokens` / `profileMinScore` | `false` / `1` / `128` / `0.15` | 可选稳定层；偏好意图可进入稳定层，普通问题仍需通过相关度门槛 |
+| `autoProfile` / `profileTopK` / `profileMinScore` | `false` / `1` / `0.15` | 可选稳定层；偏好意图可进入稳定层，普通问题仍需通过相关度门槛 |
+| `profileTokens` | `128` | 稳定层的固定 token 预算；命中时该层先按此额度渲染，主召回自动用剩余额度（0 = 不单独预留） |
 | `injectTopK` / `injectTokens` | `4` / `512` | 自动注入条数与 token 上限 |
 | `firstHitChars` | `900` | 首条正文的字符上限；受预算约束，中文默认预算下实际到不了 900 |
 | `firstHitRatio` | `1` | 首条最多占用预算的比例（0.05–1）；1 = 一条深读，调低 = 让位给更多条 |
@@ -261,7 +295,7 @@ src/
     tokenize.ts       NFKC/大小写、CJK n-gram、标识符、二元组
     index.ts          分区倒排索引与打分
     rank.ts           RRF 融合、同分规则、Jaccard
-    budget.ts         token 估算、预算装包、分档渲染与披露（0.3.0：视图级预算）
+    budget.ts         token 估算、分层预算装包、分档渲染与披露（0.3.0：视图级预算）
   context/
     block.ts          注入块渲染（全文 + 摘要两档）与预算调用
     view.ts           不可变上下文视图：id 摘要、层、诊断、预算（0.3.0 新增）
@@ -275,6 +309,7 @@ test/
   calibration/        自造语料（bank/queries/profile-mix）
 scripts/
   benchmark.mjs       自造语料离线回放（单跳/多跳/时序/负例）
+  profile-budget.mjs  合成大语料的分层预算实验（稳定层 vs 共享预算）
   audit-memory.mjs    记忆库只读体检与发布前检查
   run-host-tests.mjs  用 DSH 自带 Electron 运行时跑宿主测试
   longmem-batch.mjs   LongMemEval 批量检索评测
@@ -293,6 +328,7 @@ npm run test:host   # 只跑宿主测试（使用 DSH 自带 Electron 运行时�
 npm run audit:memory       # 只读体检当前 profile 的记忆库
 npm run audit:memory:strict # 发布前检查重复、过期和旧事实
 npm run benchmark   # 自造语料离线回放
+npm run profile-budget -- --records 5000 --queries 200   # 合成大语料的分层预算实验
 ```
 
 宿主测试通过 `test/host/bootstrap.mjs` 的解析钩子，直接从已安装的 DSH 读取真实的 `defineTool`、`createUserMessage`、`defineDomain`，因此工具 schema、输出值、消息来源与存储域声明都由宿主实现校验。其中 `runtime.test.mjs` 会启动一个真实的 Cordis 组合（storage + storage-json + storage-domain + system-prompt + tools + native executor），把插件按 profile 的方式挂载进去，经真实工具注册表调用五个工具、触发真实 `agent/pre-step` 瀑布，并确认记录以 `dshmem/records/<id>.json` 落盘。缺少 `DSH_NODE_EXECUTABLE` / `DSH_INSTALL_DIR` 时这些测试自动跳过。
@@ -314,6 +350,8 @@ npm run benchmark   # 自造语料离线回放
 | 分档渲染 | 预算装不下整条时出现摘要行，`hits[].stub === true`，摘要仍带 `id@rev` 以便继续读取 |
 | 降级可见 | 向量通道抛错时 `view.diagnostics` 含 `vector-degraded`，词法结果仍完整返回 |
 | 码点安全 | 含 emoji 的长正文被截断后仍是合法 UTF-8，不会出现孤立代理对 |
+| 分层预算 | `profileTokens>0` 时 `view.layers` 为 `profile` + `recall`，稳定层先渲染、主召回拿剩余；`profileTokens=0` 时合回单层；稳定层被额度裁掉时出现 `profile-budget-capped` |
+| 大语料 | 5,000 条合成语料、512 预算下，钉住稳定层把目标命中率从 35.5% 提到 100% 且平均 token 418→233；LongMemEval-S 50 题指标不回退 |
 | 自动注入去重 | 同一用户消息提交前重试只注入一次；提交后不再注入；工具步骤与被拒步骤为 0 块 |
 | 只读模式 | 写工具返回 `READ_ONLY`，recall/list 正常 |
 | 故障注入 | 存储写失败返回 `STORE_ERROR` 且内存无幽灵记录；损坏的 JSON 文件保留原文并报路径 |

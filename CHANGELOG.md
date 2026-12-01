@@ -15,10 +15,13 @@
   - **分档渲染**：整条放不下时降级为一行摘要（`stubChars`，默认 40；保留 `scope · kind · id@rev` 与预览），摘要也放不下才丢弃；结构化命中带 `stub: true`。
   - **截断披露**（`discloseTruncation`，默认开）：有丢弃时在块末追加"另有 N 条未展示"，并**预先为这行预留 token**，保证追加后仍不超预算。
   - **边际效用门限**（`scoreDecay`，默认 0 关闭）：低于 `最高分 × decay^位次` 时停止填充，默认关闭以免改变已标定的召回。
-- **诊断码**：`vector-degraded` / `budget-dropped` / `budget-stubbed` / `dedupe-dropped` / `session-cap-dropped` / `profile-truncated` / `records-truncated`。向量通道降级不再只是日志，而是随 `view.diagnostics` 返回。
+- **诊断码**：`vector-degraded` / `budget-dropped` / `budget-stubbed` / `first-hit-capped` / `profile-budget-capped` / `dedupe-dropped` / `session-cap-dropped` / `profile-truncated` / `records-truncated`。向量通道降级不再只是日志，而是随 `view.diagnostics` 返回。
 - **每项预算上限**：`perItemRatio`（打包策略层，默认 1），可防止单条长命中吃掉全部预算。
 - **首条预算比例** `firstHitRatio`（0.05–1，默认 1）：首条最多占用预算的比例。默认 1 保持"一条深读"的标定行为；调低（如 0.5）把预算让给更多条，代价是首条正文变浅。实测 16 题离线回放三种比例均为 13/16，标定语料可达召回均为 24/46（52.2%），因此默认不变。
 - **首条截断诊断** `first-hit-capped`：首条正文被预算截断时随 `view.diagnostics` 返回，并提示"加预算或调低 firstHitRatio"。
+- **分层预算** `profileTokens`（默认 128，0 = 不预留）现在真正生效：开启 `autoProfile` 且命中稳定记忆时，稳定层先按该额度渲染，主召回层使用剩余额度；两层仍是同一条消息、同一个硬预算。打包器为此改为按"层"工作（`packLayers`），每行都以"标题 + 已提交内容 + 新行"重新计数。
+- **稳定层截断诊断** `profile-budget-capped`：稳定层被自己的额度裁掉时随 `view.diagnostics` 返回。
+- **大语料验证**：新增 `scripts/profile-budget.mjs`（`npm run profile-budget`）。5,000 条合成记忆 / 200 条查询、512 预算下，`profileTokens=0` 的目标命中率 35.5%、平均 418 tokens；`profileTokens=64` 起目标命中率 100%、平均 233 tokens。LongMemEval-S（50 题 × 20 会话）分层改造前后 `evidenceAt5` 48/50、`answerAt10` 42/50、`answerInHits` 21/50 不变，`answerAt5` 37→38，tokens 2891→2898。
 - **token 校准**：`tokenCalibration`（0.3–1.5，默认 1），估算器 id 会带上校准因子（`heuristic-cjk-v1@0.6`）。
 
 ### 修复
@@ -28,11 +31,11 @@
 
 ### 测试
 
-- 核心测试 78 → **109**（新增预算策略、视图摘要、分档渲染、诊断、码点安全用例），宿主测试 19 项保持全绿；`npm test` 通过。
+- 核心测试 78 → **118**（新增预算策略、分层预算、视图摘要、分档渲染、诊断、码点安全用例），宿主测试 19 项保持全绿；`npm test` 通过。
 
 ### 文档
 
-- README 增加「上下文视图与预算 v2」一节，说明 `view` 字段、三条预算策略与 `firstHitChars`（字符）与 `injectTokens`（token）的单位张力。
+- README 增加「上下文视图与预算 v2」一节，说明 `view` 字段、三条预算策略、`firstHitChars`（字符）与 `injectTokens`（token）的单位张力，以及分层预算的大语料实测表。
 
 
 ## [0.2.0] - 2026-11-29

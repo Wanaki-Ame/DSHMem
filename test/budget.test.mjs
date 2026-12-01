@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createEstimator, estimateTextTokens, packCandidates, packLines, truncateToBudget } from '../dist/search/budget.js'
+import { createEstimator, estimateTextTokens, packCandidates, packLayers, packLines, truncateToBudget } from '../dist/search/budget.js'
 
 test('CJK text prices at least one token per character', () => {
   assert.ok(estimateTextTokens('运行测试') >= 4)
@@ -114,6 +114,31 @@ test('the first-item ratio is respected by the single-candidate fallback', () =>
   assert.ok(capped.tokens <= 200)
   const full = packCandidates('h', [{ text: long }], 200, estimator)
   assert.ok(full.tokens > capped.tokens, 'the uncapped block keeps more of the body')
+})
+
+test('layers spend their own allowance and the next layer sees the remainder', () => {
+  const estimator = createEstimator()
+  const pinned = [{ text: '[global · preference · p1@1] 回答偏好：先给结论' }]
+  const ranked = [{ text: '[project · fact · r1@1] 本仓库用 npm test 运行测试' }]
+  const packed = packLayers('h', [{ candidates: pinned, extraTokens: 40 }, { candidates: ranked }], 200, estimator)
+  assert.equal(packed.layers[0].accepted, 1)
+  assert.equal(packed.layers[1].accepted, 1)
+  assert.ok(packed.tokens <= 200)
+  assert.equal(packed.acceptedIndexes.length, 2)
+})
+
+test('a pinned layer cannot borrow the ranked layer budget', () => {
+  const estimator = createEstimator()
+  const pinned = [{ text: `[global · preference · p1@1] ${'偏'.repeat(200)}` }]
+  const ranked = [{ text: '[project · fact · r1@1] 运行测试用 npm test' }]
+  const budget = 120
+  const packed = packLayers('h', [{ candidates: pinned, extraTokens: 30 }, { candidates: ranked }], budget, estimator)
+  const layerOneAccepted = packed.layers[0].accepted
+  const layerTwoAccepted = packed.layers[1].accepted
+  assert.equal(layerOneAccepted, 1, 'the pinned record is truncated into its slice, not dropped')
+  assert.equal(layerTwoAccepted, 1, 'the ranked layer still gets the remaining budget')
+  assert.ok(packed.tokens <= budget)
+  assert.ok(packed.layers[0].dropped === 0)
 })
 
 test('the decay gate stops weak tail candidates', () => {

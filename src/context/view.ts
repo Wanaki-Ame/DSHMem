@@ -30,6 +30,7 @@ export type MemoryViewDiagnosticCode =
   | 'budget-dropped'
   | 'budget-stubbed'
   | 'first-hit-capped'
+  | 'profile-budget-capped'
   | 'dedupe-dropped'
   | 'session-cap-dropped'
   | 'profile-truncated'

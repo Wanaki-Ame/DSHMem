@@ -52,6 +52,7 @@
     "test:host": "node scripts/run-host-tests.mjs",
     "test:host:strict": "node scripts/run-host-tests.mjs --strict",
     "benchmark": "node scripts/benchmark.mjs",
+    "profile-budget": "node scripts/profile-budget.mjs",
     "audit:memory": "node scripts/audit-memory.mjs",
     "audit:memory:strict": "node scripts/audit-memory.mjs --strict",
     "check:embedding": "node scripts/check-embedding.mjs",

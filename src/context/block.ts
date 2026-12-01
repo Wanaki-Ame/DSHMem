@@ -12,13 +12,18 @@
  * the identity prefix (`scope · kind · id@rev`) plus a short preview. When the
  * budget cannot hold the full line, the packer falls back to the stub, so a hit
  * that does not fit is still discoverable and can be read again by id.
+ *
+ * Records may arrive as ordered layers. A layered block lets the caller pin a
+ * small "stable profile" layer to a fixed allowance while the ranked layer
+ * automatically receives the remainder — the block is still one message and one
+ * hard budget.
  * @module dshmem/context/block
  */
 
 import { clampCodePoints } from '../memory/record.js'
 import type { MemoryRecord } from '../memory/record.js'
-import { packCandidates } from '../search/budget.js'
-import type { PackCandidate, PackedBlock, TokenEstimator } from '../search/budget.js'
+import { packLayers } from '../search/budget.js'
+import type { PackCandidate, PackedBlock, PackLayer, TokenEstimator } from '../search/budget.js'
 
 /** Longest body rendered in an automatic injection, in code points. */
 export const MAX_INJECTED_CONTENT = 280
@@ -86,7 +91,7 @@ export function defaultTruncationFooter(dropped: number): string {
   return `（另有 ${dropped} 条相关记忆未展示，可用 memory_recall 按需读取）`
 }
 
-/** Optional behaviour for {@link renderMemoryBlock}. */
+/** Optional behaviour for {@link renderMemoryLayers}. */
 export interface MemoryBlockOptions {
   /** Relevance scores keyed by record id, used by the decay policy. */
   readonly scores?: ReadonlyMap<string, number>
@@ -96,12 +101,23 @@ export interface MemoryBlockOptions {
   readonly disclose?: boolean
   /** Relevance decay for the packing gate; 0 disables it. */
   readonly scoreDecay?: number
-  /** Largest share of the budget one record may take; 1 disables the cap. */
+  /** Largest share of its allowance one record may take; 1 disables the cap. */
   readonly perItemRatio?: number
-  /** Largest share of the budget the first record may take; 1 disables the cap. */
+  /** Default first-record share for layers that do not set their own. */
   readonly firstItemRatio?: number
   /** Footer factory override, for callers that localize the block. */
   readonly footer?: (dropped: number) => string
+}
+
+/** One ordered layer of records. */
+export interface MemoryBlockLayer {
+  readonly records: readonly MemoryRecord[]
+  /** Additional tokens this layer may spend beyond the text already committed. */
+  readonly extraTokens?: number
+  /** Larger body cap allowed for this layer's first record. */
+  readonly firstMaxChars?: number
+  /** First-record share of this layer's allowance; defaults to the options value. */
+  readonly firstItemRatio?: number
 }
 
 /** A packed memory block ready to become one injected message. */
@@ -110,10 +126,70 @@ export interface MemoryBlock extends PackedBlock {
   readonly ids: string[]
   /** Ids of the records represented only by their stub. */
   readonly stubbedIds: string[]
+  /** Per-layer ids, in layer order; empty for layers that were entirely dropped. */
+  readonly layerIds: readonly { readonly ids: readonly string[]; readonly stubbedIds: readonly string[] }[]
 }
 
 /**
- * Render and pack a memory block.
+ * Render and pack ordered record layers into one block.
+ * @param header - fixed header line, for example `【记忆参考】`.
+ * @param layers - ordered layers, each with its own records and allowance.
+ * @param budget - token budget for the whole block.
+ * @param estimator - token estimator.
+ * @param maxChars - default body cap per record.
+ * @param showDates - prefix each line with the record date for temporal questions.
+ * @param options - optional stub, disclosure, and decay policies.
+ * @returns the packed block, per-layer ids, and the flat id lists.
+ */
+export function renderMemoryLayers(
+  header: string,
+  layers: readonly MemoryBlockLayer[],
+  budget: number,
+  estimator: TokenEstimator,
+  maxChars = MAX_INJECTED_CONTENT,
+  showDates = false,
+  options: MemoryBlockOptions = {},
+): MemoryBlock {
+  const stubChars = options.stubChars ?? DEFAULT_STUB_CHARS
+  const packLayersInput: PackLayer[] = layers.map(layer => ({
+    ...layer.extraTokens === undefined ? {} : { extraTokens: layer.extraTokens },
+    ...layer.firstItemRatio === undefined ? {} : { firstItemRatio: layer.firstItemRatio },
+    candidates: layer.records.map((record, index) => {
+      const firstMaxChars = layer.firstMaxChars ?? 0
+      const bodyChars = index === 0 && firstMaxChars > 0 ? Math.max(maxChars, firstMaxChars) : maxChars
+      const score = options.scores?.get(record.id)
+      const candidate: PackCandidate = {
+        text: renderRecordLine(record, bodyChars, showDates),
+        ...stubChars > 0 ? { stub: renderRecordStub(record, stubChars, showDates) } : {},
+        ...score === undefined ? {} : { score },
+      }
+      return candidate
+    }),
+  }))
+  const packed = packLayers(header, packLayersInput, budget, estimator, {
+    perItemRatio: options.perItemRatio ?? 1,
+    firstItemRatio: options.firstItemRatio ?? 1,
+    scoreDecay: options.scoreDecay ?? 0,
+    disclose: options.disclose ?? false,
+    footer: options.footer ?? defaultTruncationFooter,
+  })
+  const layerIds = packed.layers.map((layer, index) => {
+    const records = layers[index]?.records ?? []
+    return {
+      ids: layer.acceptedIndexes.map(position => records[position]?.id).filter((id): id is string => id !== undefined),
+      stubbedIds: layer.stubbedIndexes.map(position => records[position]?.id).filter((id): id is string => id !== undefined),
+    }
+  })
+  return {
+    ...packed,
+    ids: layerIds.flatMap(layer => layer.ids),
+    stubbedIds: layerIds.flatMap(layer => layer.stubbedIds),
+    layerIds,
+  }
+}
+
+/**
+ * Render and pack one flat record list.
  * @param header - fixed header line, for example `【记忆参考】`.
  * @param records - candidate records, best first.
  * @param budget - token budget for the whole block.
@@ -122,7 +198,7 @@ export interface MemoryBlock extends PackedBlock {
  * @param showDates - prefix each line with the record date for temporal questions.
  * @param firstMaxChars - larger body cap allowed for the first record.
  * @param options - optional stub, disclosure, and decay policies.
- * @returns the packed block, the represented ids, and the stub ids.
+ * @returns the packed block and the represented ids.
  */
 export function renderMemoryBlock(
   header: string,
@@ -134,24 +210,5 @@ export function renderMemoryBlock(
   firstMaxChars = 0,
   options: MemoryBlockOptions = {},
 ): MemoryBlock {
-  const stubChars = options.stubChars ?? DEFAULT_STUB_CHARS
-  const candidates: PackCandidate[] = records.map((record, index) => {
-    const bodyChars = index === 0 && firstMaxChars > 0 ? Math.max(maxChars, firstMaxChars) : maxChars
-    const score = options.scores?.get(record.id)
-    return {
-      text: renderRecordLine(record, bodyChars, showDates),
-      ...stubChars > 0 ? { stub: renderRecordStub(record, stubChars, showDates) } : {},
-      ...score === undefined ? {} : { score },
-    }
-  })
-  const packed = packCandidates(header, candidates, budget, estimator, {
-    perItemRatio: options.perItemRatio ?? 1,
-    firstItemRatio: options.firstItemRatio ?? 1,
-    scoreDecay: options.scoreDecay ?? 0,
-    disclose: options.disclose ?? false,
-    footer: options.footer ?? defaultTruncationFooter,
-  })
-  const ids = packed.acceptedIndexes.map(index => records[index]?.id).filter((id): id is string => id !== undefined)
-  const stubbedIds = packed.stubbedIndexes.map(index => records[index]?.id).filter((id): id is string => id !== undefined)
-  return { ...packed, ids, stubbedIds }
+  return renderMemoryLayers(header, [{ records, firstMaxChars }], budget, estimator, maxChars, showDates, options)
 }

@@ -35,7 +35,8 @@ import type { MemoryIdentity, ScopeTarget } from './scope.js'
 import type { AuditLog } from '../governance/audit.js'
 import { selectEvictions } from '../governance/capacity.js'
 import type { Eviction } from '../governance/capacity.js'
-import { renderMemoryBlock, MAX_INJECTED_CONTENT, MAX_RECALLED_CONTENT } from '../context/block.js'
+import { renderMemoryLayers, MAX_INJECTED_CONTENT, MAX_RECALLED_CONTENT } from '../context/block.js'
+import type { MemoryBlockLayer } from '../context/block.js'
 import { createMemoryView, viewDiagnostic } from '../context/view.js'
 import type { MemoryView, MemoryViewDiagnostic, MemoryViewLayer } from '../context/view.js'
 import type { TokenEstimator } from '../search/budget.js'
@@ -586,20 +587,38 @@ export class MemoryService {
       ? MAX_INJECTED_CONTENT
       : Math.min(config.maxContentChars, MAX_RECALLED_CONTENT)
     const scores = new Map(fused.map(candidate => [candidate.id, candidate.best] as const))
-    const block = renderMemoryBlock(
+    const profileIdSet = new Set(relevantProfiles.map(record => record.id))
+    const profileBudget = Math.max(0, Math.min(config.profileTokens, budget))
+    const profileRecords = input.includeProfile === true && profileBudget > 0
+      ? limited.filter(record => profileIdSet.has(record.id))
+      : []
+    const recallRecords = limited.filter(record => !profileRecords.includes(record))
+    const blockLayers: MemoryBlockLayer[] = []
+    if (profileRecords.length > 0) {
+      // A pinned layer: it may spend profileTokens beyond the committed header,
+      // and the ranked layer below automatically receives the remainder because
+      // its absolute limit is still the whole budget.
+      blockLayers.push({ records: profileRecords, extraTokens: profileBudget })
+    }
+    if (recallRecords.length > 0 || blockLayers.length === 0) {
+      blockLayers.push({
+        records: recallRecords,
+        firstMaxChars: config.firstHitChars,
+        firstItemRatio: config.firstHitRatio,
+      })
+    }
+    const block = renderMemoryLayers(
       config.header,
-      limited,
+      blockLayers,
       budget,
       this.options.estimator,
       bodyLimit,
       config.showDates,
-      config.firstHitChars,
       {
         scores,
         stubChars: config.stubChars,
         disclose: config.discloseTruncation,
         scoreDecay: config.scoreDecay,
-        firstItemRatio: config.firstHitRatio,
       },
     )
     const stubIds = new Set(block.stubbedIds)
@@ -617,14 +636,19 @@ export class MemoryService {
       sessionId: identity.sessionId,
       scope: targets.map(target => target.scope).join(','),
     })
-    const profileIds = new Set(relevantProfiles.map(record => record.id))
-    const layers: MemoryViewLayer[] = [
-      { name: 'recall', records: hits.filter(hit => !profileIds.has(hit.id)).length },
-      ...profileIds.size === 0 ? [] : [{ name: 'profile', records: hits.filter(hit => profileIds.has(hit.id)).length }],
-    ]
+    const layers: MemoryViewLayer[] = []
+    if (profileRecords.length > 0) {
+      layers.push({ name: 'profile', records: block.layerIds[0]?.ids.length ?? 0 })
+      layers.push({ name: 'recall', records: block.layerIds[1]?.ids.length ?? 0 })
+    } else {
+      layers.push({ name: 'recall', records: block.layerIds[0]?.ids.length ?? 0 })
+    }
     const diagnostics: MemoryViewDiagnostic[] = []
     if (degradedChannels.length > 0) {
       diagnostics.push(viewDiagnostic('vector-degraded', `recall channels degraded: ${degradedChannels.join(', ')}; lexical results are still complete`))
+    }
+    if (profileRecords.length > 0 && (block.layers[0]?.dropped ?? 0) > 0) {
+      diagnostics.push(viewDiagnostic('profile-budget-capped', `${block.layers[0]?.dropped ?? 0} stable profile record(s) exceeded the ${profileBudget}-token profile allowance`))
     }
     if (block.droppedByBudget > 0) {
       diagnostics.push(viewDiagnostic('budget-dropped', `${block.droppedByBudget} match(es) did not fit the ${budget}-token budget`))
@@ -632,7 +656,8 @@ export class MemoryService {
     if (block.stubbed > 0) {
       diagnostics.push(viewDiagnostic('budget-stubbed', `${block.stubbed} match(es) were shown as stubs`))
     }
-    if (block.firstLineTruncated === true && hits.length > 0) {
+    const recallLayerIndex = profileRecords.length > 0 ? 1 : 0
+    if (block.layers[recallLayerIndex]?.firstLineTruncated === true && hits.length > 0) {
       diagnostics.push(viewDiagnostic('first-hit-capped', 'the first hit body was shortened to fit the budget; raise the budget or lower firstHitRatio to spread it'))
     }
     if (dedupeDropped > 0) {

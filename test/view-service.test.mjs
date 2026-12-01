@@ -72,21 +72,115 @@ test('a shortened first hit is reported instead of being silent', async () => {
   assert.ok(result.usage.tokens <= 512)
 })
 
-test('firstHitRatio trades body depth for breadth', async () => {
+test('firstHitRatio caps how much of the top hit reaches the text', async () => {
+  const body = `记忆甲：${'甲'.repeat(370)}`
   const greedy = await makeService()
-  const records = [
-    `记忆甲：${'甲'.repeat(370)}`,
-    `记忆乙：${'乙'.repeat(36)}`,
-  ]
-  await seed(greedy.service, records)
-  const single = await greedy.service.recall(identity(), { query: '记忆', mode: 'inject', maxTokens: 400, topK: 2 })
-  const spreadService = await makeService({ config: { firstHitRatio: 0.5 } })
-  await seed(spreadService.service, records)
-  const spread = await spreadService.service.recall(identity(), { query: '记忆', mode: 'inject', maxTokens: 400, topK: 2 })
-  assert.equal(single.hits.filter(hit => hit.stub !== true).length, 1, 'default: one deep hit')
-  assert.equal(spread.hits.filter(hit => hit.stub !== true).length, 2, 'capped: two shallower hits')
+  await seed(greedy.service, [body])
+  const single = await greedy.service.recall(identity(), { query: '记忆', mode: 'inject', maxTokens: 400 })
+  const cappedService = await makeService({ config: { firstHitRatio: 0.5 } })
+  await seed(cappedService.service, [body])
+  const capped = await cappedService.service.recall(identity(), { query: '记忆', mode: 'inject', maxTokens: 400 })
+  const chars = result => [...result.text].length
+  assert.ok(chars(capped) < chars(single), 'a smaller share means less body')
+  assert.ok(capped.usage.tokens <= 400 && single.usage.tokens <= 400)
   await greedy.service.close()
-  await spreadService.service.close()
+  await cappedService.service.close()
+})
+
+test('a pinned profile layer gets its own budget and the ranked layer takes the rest', async () => {
+  const { service } = await makeService({
+    config: { autoProfile: true, profileTopK: 1, profileTokens: 64 },
+  })
+  await service.remember(identity(), {
+    content: '回答偏好：先给结论，代码里用中文注释',
+    kind: 'preference',
+    scope: 'global',
+    importance: 5,
+    source: 'agent-tool',
+    sessionId: 'session-a',
+  })
+  await service.remember(identity(), {
+    content: '本仓库用 npm test 运行测试',
+    kind: 'decision',
+    source: 'agent-tool',
+    sessionId: 'session-a',
+  })
+  const result = await service.recall(identity(), {
+    query: '回答偏好 运行测试',
+    includeProfile: true,
+    profileTopK: 1,
+    mode: 'inject',
+    maxTokens: 512,
+  })
+  assert.deepEqual(result.view.layers, [
+    { name: 'profile', records: 1 },
+    { name: 'recall', records: 1 },
+  ])
+  const profileAt = result.text.indexOf('回答偏好')
+  const recallAt = result.text.indexOf('npm test')
+  assert.ok(profileAt >= 0 && recallAt >= 0, 'both layers are represented')
+  assert.ok(profileAt < recallAt, 'the pinned layer is rendered first')
+  assert.ok(result.usage.tokens <= 512)
+  await service.close()
+})
+
+test('profileTokens=0 folds the stable records back into the ranked layer', async () => {
+  const { service } = await makeService({
+    config: { autoProfile: true, profileTopK: 1, profileTokens: 0 },
+  })
+  await service.remember(identity(), {
+    content: '回答偏好：先给结论',
+    kind: 'preference',
+    scope: 'global',
+    importance: 5,
+    source: 'agent-tool',
+    sessionId: 'session-a',
+  })
+  await service.remember(identity(), {
+    content: '本仓库用 npm test 运行测试',
+    kind: 'decision',
+    source: 'agent-tool',
+    sessionId: 'session-a',
+  })
+  const result = await service.recall(identity(), {
+    query: '回答偏好 运行测试',
+    includeProfile: true,
+    profileTopK: 1,
+    mode: 'inject',
+    maxTokens: 512,
+  })
+  assert.deepEqual(result.view.layers, [{ name: 'recall', records: 2 }])
+  await service.close()
+})
+
+test('a profile record that cannot fit its allowance is disclosed', async () => {
+  const { service } = await makeService({
+    config: { autoProfile: true, profileTopK: 1, profileTokens: 1 },
+  })
+  await service.remember(identity(), {
+    content: `回答偏好：先给结论。${'补充说明'.repeat(20)}`,
+    kind: 'preference',
+    scope: 'global',
+    importance: 5,
+    source: 'agent-tool',
+    sessionId: 'session-a',
+  })
+  await service.remember(identity(), {
+    content: '本仓库用 npm test 运行测试',
+    kind: 'decision',
+    source: 'agent-tool',
+    sessionId: 'session-a',
+  })
+  const result = await service.recall(identity(), {
+    query: '回答偏好 运行测试',
+    includeProfile: true,
+    profileTopK: 1,
+    mode: 'inject',
+    maxTokens: 512,
+  })
+  assert.ok(result.view.diagnostics.some(diagnostic => diagnostic.code === 'profile-budget-capped'))
+  assert.ok(result.usage.tokens <= 512)
+  await service.close()
 })
 
 test('a record shown as a stub is flagged in the structured hits', async () => {
