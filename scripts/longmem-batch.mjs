@@ -139,12 +139,24 @@ for (const item of instances) {
     evidenceTotal: evidence.size,
     turns: [...meta.values()].length,
     tokens: result.usage.tokens,
+    elapsedMs: Date.now() - startedAt,
     question: item.question,
     answer: item.answer,
     topHits: result.hits.slice(0, 3).map(hit => hit.content.slice(0, 220).replace(/\s+/gu, ' ')),
   })
   await service.close()
   console.error(`[${index}/${instances.length}] ${item.question_type} turns=${meta.size} ${Date.now() - startedAt}ms`)
+}
+
+const percentile = (values, ratio) => {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((left, right) => left - right)
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * ratio) - 1))]
+}
+
+const percentiles = subset => {
+  const values = subset.map(row => row.elapsedMs).filter(value => typeof value === 'number')
+  return values.length === 0 ? {} : { p50Ms: percentile(values, 0.5), p95Ms: percentile(values, 0.95) }
 }
 
 const summarize = (subset) => {
@@ -162,6 +174,7 @@ const summarize = (subset) => {
       return `${multi.filter(row => row.evidenceHitCount >= row.evidenceTotal).length}/${multi.length}`
     })(),
     tokens: Math.round(subset.reduce((sum, row) => sum + row.tokens, 0) / Math.max(1, n)),
+    ...percentiles(subset),
   }
 }
 
